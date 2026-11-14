@@ -212,6 +212,30 @@ class DocsRetrievalClient:
             raise RuntimeError(str(data["error"]))
         return data
 
+    def table_sql(
+        self,
+        *,
+        table_id: str,
+        sql: str = "",
+        library_id: str = "",
+    ) -> Dict[str, Any]:
+        """表内数据查询（/internal/table-sql，2026-11-14 问表）。
+
+        sql 空＝返回 schema 卡片；业务失败不抛——原样透传结构化
+        ``{ok: False, error_code, message, hint}``（自纠引导走 hint）。
+        """
+        resp = requests.post(
+            f"{self.base_url}/api/knowledge/internal/table-sql",
+            json={"table_id": table_id, "sql": sql, "library_id": library_id},
+            timeout=self.timeout,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"docs-api table-sql status {resp.status_code}")
+        data = resp.json()
+        if data.get("error"):
+            raise RuntimeError(str(data["error"]))
+        return data
+
     def list_doc_nodes(self, library_id: str) -> List[KnowledgeNode]:
         """调用 docs-api /internal/doc-nodes，返回 KnowledgeNode 列表。"""
         resp = requests.get(

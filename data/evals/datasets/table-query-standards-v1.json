@@ -1,0 +1,1422 @@
+{
+  "dataset": {
+    "dataset_id": "table-query-standards-v1",
+    "title": "【问表】规范参数表查询（numeric 零判官）",
+    "category": "knowledge",
+    "description": "水运规范参数表单点查值与最值聚合；table_sql 上线闸题集（2026-11-14），金标由单元格原文机械导出，配对基线＝ANGINEER_TABLE_SQL 开/关。",
+    "schema_version": "eval.bundle.v2",
+    "version": "1.0",
+    "library_id": "std-water",
+    "meta": {
+      "publisher": "AnGIneer（题源=本地规范库官方 PDF 解析表）",
+      "mode": "问表（table_search 定位 + table_sql 查询）",
+      "domain": "水运工程规范参数表",
+      "purpose": "问表工具（text2sql 单表虚拟视图）判分上线闸",
+      "source_url": "docs/plan-ls-routing.md 之外另立（问表施工 2026-11-14）",
+      "source_note": "金标自动导出自 canonical_tables 单元格原文，入库前按 review 文件抽查 10 题",
+      "answer_format": "数值结论放在最后一行，格式：FINAL: <数值（含必要单位）>"
+    }
+  },
+  "items": [
+    {
+      "question_id": "tq-table-doc-01b8eb5f-37-10-p1",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.1.10 附加税率取定表(%)：当「纳税地点」为「市区」时，「城市维护建设税」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "7",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:37:10"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-37-10-p2",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.1.10 附加税率取定表(%)：当「纳税地点」为「县城、镇」时，「城市维护建设税」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "5",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:37:10"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-37-10-p3",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.1.10 附加税率取定表(%)：当「纳税地点」为「不在市区、县城、镇」时，「城市维护建设税」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:37:10"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-37-10-max",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.1.10 附加税率取定表(%)：「附加税率」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "12",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:37:10"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-38-2-p1",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.2.1-2 运杂费费率表(%)：当「序号_2」为「1」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "4.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:38:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-38-2-p2",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.2.1-2 运杂费费率表(%)：当「序号_2」为「2」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "5.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:38:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-38-2-p3",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.2.1-2 运杂费费率表(%)：当「序号_2」为「3」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "6.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:38:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-38-2-max",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.2.1-2 运杂费费率表(%)：「费率」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "6.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:38:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-39-6-p1",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.3.2-1 其他设备安装工程费费率(%)：当「序号_2」为「1」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.70",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:39:6"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-39-6-p2",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.3.2-1 其他设备安装工程费费率(%)：当「序号_2」为「2」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "3.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:39:6"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-39-6-p3",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.3.2-1 其他设备安装工程费费率(%)：当「序号_2」为「3」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "10.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:39:6"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-39-6-p4",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.3.2-1 其他设备安装工程费费率(%)：当「序号_2」为「4」时，「费率」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "11.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:39:6"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-01b8eb5f-39-6-max",
+      "question": "根据《JTS 117-1-2016 港口设施维护工程预算编制规定.pdf》表 B.3.2-1 其他设备安装工程费费率(%)：「费率」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-01b8eb5f"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-01b8eb5f"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "44.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-01b8eb5f:39:6"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-04f23a15-15-1-p1",
+      "question": "根据《JTS 165-5-2021 液化天然气码头设计规范XQ.pdf》表 5.3.2 液化天然气码头与陆上储罐间净距(m)：当「液化天然气储罐单罐容量$Vm^{3}$」为「$V >100000$」时，「净距m」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-04f23a15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-04f23a15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "150",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-04f23a15:15:1"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-04f23a15-15-1-p2",
+      "question": "根据《JTS 165-5-2021 液化天然气码头设计规范XQ.pdf》表 5.3.2 液化天然气码头与陆上储罐间净距(m)：当「液化天然气储罐单罐容量$Vm^{3}$」为「$50000 < V \\leqslant 100000$」时，「净距m」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-04f23a15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-04f23a15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "100",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-04f23a15:15:1"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-04f23a15-15-1-p3",
+      "question": "根据《JTS 165-5-2021 液化天然气码头设计规范XQ.pdf》表 5.3.2 液化天然气码头与陆上储罐间净距(m)：当「液化天然气储罐单罐容量$Vm^{3}$」为「$10000 < V \\leqslant 50000$」时，「净距m」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-04f23a15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-04f23a15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "70",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-04f23a15:15:1"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-04f23a15-15-1-p4",
+      "question": "根据《JTS 165-5-2021 液化天然气码头设计规范XQ.pdf》表 5.3.2 液化天然气码头与陆上储罐间净距(m)：当「液化天然气储罐单罐容量$Vm^{3}$」为「$V \\leqslant 10000$」时，「净距m」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-04f23a15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-04f23a15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "55",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-04f23a15:15:1"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-04f23a15-15-1-max",
+      "question": "根据《JTS 165-5-2021 液化天然气码头设计规范XQ.pdf》表 5.3.2 液化天然气码头与陆上储罐间净距(m)：「净距m」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-04f23a15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-04f23a15"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "150",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-04f23a15:15:1"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-056be570-41-5-p1",
+      "question": "根据《JTS_T 275-1-2019 内河航运水工建筑工程定额_Quota for Water-side Structure Works for inland River Transportation_(上册).pdf》表 2 轴流通风机台班数量调整表：当「隧洞工作面长m」为「200」时，「调整系数」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-056be570"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-056be570"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-056be570:41:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-056be570-41-5-p2",
+      "question": "根据《JTS_T 275-1-2019 内河航运水工建筑工程定额_Quota for Water-side Structure Works for inland River Transportation_(上册).pdf》表 2 轴流通风机台班数量调整表：当「隧洞工作面长m」为「300」时，「调整系数」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-056be570"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-056be570"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.33",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-056be570:41:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-056be570-41-5-p3",
+      "question": "根据《JTS_T 275-1-2019 内河航运水工建筑工程定额_Quota for Water-side Structure Works for inland River Transportation_(上册).pdf》表 2 轴流通风机台班数量调整表：当「隧洞工作面长m」为「400」时，「调整系数」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-056be570"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-056be570"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.50",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-056be570:41:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-056be570-41-5-p4",
+      "question": "根据《JTS_T 275-1-2019 内河航运水工建筑工程定额_Quota for Water-side Structure Works for inland River Transportation_(上册).pdf》表 2 轴流通风机台班数量调整表：当「隧洞工作面长m」为「500」时，「调整系数」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-056be570"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-056be570"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.80",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-056be570:41:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-056be570-41-5-max",
+      "question": "根据《JTS_T 275-1-2019 内河航运水工建筑工程定额_Quota for Water-side Structure Works for inland River Transportation_(上册).pdf》表 2 轴流通风机台班数量调整表：「调整系数_2」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-056be570"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-056be570"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "3.00",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-056be570:41:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-0fdd5420-56-12-p1",
+      "question": "根据《JTS 170-2015 邮轮码头设计规范.pdf》表 8-2 各船型的人员配置情况：当「序号_2」为「1」时，「船型GT」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-0fdd5420"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-0fdd5420"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "220000",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-0fdd5420:56:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-0fdd5420-56-12-p2",
+      "question": "根据《JTS 170-2015 邮轮码头设计规范.pdf》表 8-2 各船型的人员配置情况：当「序号_2」为「2」时，「船型GT」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-0fdd5420"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-0fdd5420"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "160000",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-0fdd5420:56:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-0fdd5420-56-12-p3",
+      "question": "根据《JTS 170-2015 邮轮码头设计规范.pdf》表 8-2 各船型的人员配置情况：当「序号_2」为「3」时，「船型GT」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-0fdd5420"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-0fdd5420"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "140000",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-0fdd5420:56:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-0fdd5420-56-12-p4",
+      "question": "根据《JTS 170-2015 邮轮码头设计规范.pdf》表 8-2 各船型的人员配置情况：当「序号_2」为「4」时，「船型GT」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-0fdd5420"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-0fdd5420"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "110000",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-0fdd5420:56:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-0fdd5420-56-12-max",
+      "question": "根据《JTS 170-2015 邮轮码头设计规范.pdf》表 8-2 各船型的人员配置情况：「船员数人」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-0fdd5420"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-0fdd5420"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "2394",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-0fdd5420:56:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-142-2-p1",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表格-55：当「项目」为「钢绞线松弛损失」时，「实测值」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "80.6",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:142:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-142-2-p2",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表格-55：当「项目」为「混凝土收缩徐变损失」时，「实测值」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "80.6",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:142:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-142-2-p3",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表格-55：当「项目」为「预应力总损失」时，「实测值」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "202.55",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:142:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-142-2-max",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表格-55：「JTG3362—2018」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "310.17",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:142:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-148-5-p1",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 7.1 试验桩受弯承载力与实测值对比：当「管桩外径mm」为「800」时，「管桩内径mm」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "580",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:148:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-148-5-max",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 7.1 试验桩受弯承载力与实测值对比：「$M_{\\text{实测}}/M$」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "157%",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:148:5"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-81-3-p1",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.1 常用大管桩型号、规格和力学性能表(C60)：当「序号_2」为「1」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1200",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:81:3"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-81-3-p2",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.1 常用大管桩型号、规格和力学性能表(C60)：当「序号_2」为「2」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "910",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:81:3"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-81-3-p3",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.1 常用大管桩型号、规格和力学性能表(C60)：当「序号_2」为「3」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "12.37",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:81:3"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-81-3-p4",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.1 常用大管桩型号、规格和力学性能表(C60)：当「序号_2」为「4」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "16",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:81:3"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-81-3-max",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.1 常用大管桩型号、规格和力学性能表(C60)：「D1400C40-3」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "10351",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:81:3"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-82-2-p1",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.2 常用大管桩型号、规格和力学性能表 (C70)：当「序号_2」为「1」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1200",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:82:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-82-2-p2",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.2 常用大管桩型号、规格和力学性能表 (C70)：当「序号_2」为「2」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "910",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:82:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-82-2-p3",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.2 常用大管桩型号、规格和力学性能表 (C70)：当「序号_2」为「3」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "12.37",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:82:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-82-2-p4",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.2 常用大管桩型号、规格和力学性能表 (C70)：当「序号_2」为「4」时，「D1200B16-2」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "16",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:82:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-101a2f15-82-2-max",
+      "question": "根据《JTS 147-7-2022 水运工程桩基设计规范.pdf》表 G.0.2 常用大管桩型号、规格和力学性能表 (C70)：「D1400C60-2」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-101a2f15"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-101a2f15"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "11088",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-101a2f15:82:2"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-10c4afb6-104-12-p1",
+      "question": "根据《JTS 145-2015 港口与航道水文规范.pdf》表 10.3.10 增大系数 n：当「附着生物程度」为「一般」时，「$n$」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-10c4afb6"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-10c4afb6"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.15",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-10c4afb6:104:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-10c4afb6-104-12-p2",
+      "question": "根据《JTS 145-2015 港口与航道水文规范.pdf》表 10.3.10 增大系数 n：当「附着生物程度」为「中等」时，「$n$」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-10c4afb6"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-10c4afb6"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.25",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-10c4afb6:104:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-10c4afb6-104-12-p3",
+      "question": "根据《JTS 145-2015 港口与航道水文规范.pdf》表 10.3.10 增大系数 n：当「附着生物程度」为「严重」时，「$n$」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-10c4afb6"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-10c4afb6"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "1.40",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-10c4afb6:104:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-10c4afb6-104-12-max",
+      "question": "根据《JTS 145-2015 港口与航道水文规范.pdf》表 10.3.10 增大系数 n：「$n$」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-10c4afb6"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-10c4afb6"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "1.40",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-10c4afb6:104:12"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-10c4afb6-139-4-p1",
+      "question": "根据《JTS 145-2015 港口与航道水文规范.pdf》表 C.0.6-1K_{P}值表 (C_{S}=2C_{V})：当「$C_V$$P\\%$」为「$C_V$ $P(\\%)$」时，「0.05」是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-10c4afb6"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "point_lookup"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-10c4afb6"
+        ],
+        "notes": "问表题集：表级定位由 table_search 承担"
+      },
+      "numeric": {
+        "answer": "0.55",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-10c4afb6:139:4"
+      }
+    },
+    {
+      "question_id": "tq-table-doc-10c4afb6-139-4-max",
+      "question": "根据《JTS 145-2015 港口与航道水文规范.pdf》表 C.0.6-1K_{P}值表 (C_{S}=2C_{V})：「0.50」最大是多少？",
+      "task_type": "table_qa",
+      "intent_level": "L2",
+      "library_id": "std-water",
+      "doc_ids": [
+        "doc-10c4afb6"
+      ],
+      "difficulty": "medium",
+      "tags": [
+        "table_query",
+        "standards",
+        "aggregate"
+      ],
+      "question_family": "table_query_standards",
+      "retrieval": {
+        "gold_doc_ids": [
+          "doc-10c4afb6"
+        ],
+        "notes": "问表题集：聚合可由 table_sql 完成"
+      },
+      "numeric": {
+        "answer": "9.21",
+        "tolerance": 0.0,
+        "gold_table_id": "table-doc-10c4afb6:139:4"
+      }
+    }
+  ]
+}

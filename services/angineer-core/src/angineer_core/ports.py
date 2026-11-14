@@ -68,6 +68,9 @@ RelevantCitationsFn = Callable[..., List[Dict[str, Any]]]
 # （header_rows/body_rows/title/caption/page_idx），供 canonical_table_lookup 精确查表；
 # 未注册时按降级语义返回 error dict
 TableBlocksProviderFn = Callable[..., List[Dict[str, Any]]]
+# (table_id: str, sql: str, library_id: Optional[str]) -> Dict：表内数据查询（单表虚拟视图，
+# 2026-11-14 问表）；sql 空＝schema 卡片；失败回结构化 {ok: False, error_code, hint}
+TableSqlFn = Callable[..., Dict[str, Any]]
 
 _query_normalizer: Optional[QueryNormalizerFn] = None
 _knowledge_local_search: Optional[KnowledgeLocalSearchFn] = None
@@ -77,6 +80,7 @@ _local_stats: Optional[LocalStatsFn] = None
 _engtool_registry: Optional[EngtoolRegistryFn] = None
 _relevant_citations: Optional[RelevantCitationsFn] = None
 _table_blocks_provider: Optional[TableBlocksProviderFn] = None
+_table_sql: Optional[TableSqlFn] = None
 
 _UNSET = object()
 
@@ -91,6 +95,7 @@ def register_agent_search(
     engtool_registry: Any = _UNSET,
     relevant_citations: Any = _UNSET,
     table_blocks: Any = _UNSET,
+    table_sql: Any = _UNSET,
 ) -> None:
     """注入 agent_tools 检索端口的 docs-core 侧实现（适配器 step09_query.agent_port）。
 
@@ -98,7 +103,7 @@ def register_agent_search(
     """
     global _query_normalizer, _knowledge_local_search, _table_local_search
     global _entity_local_search, _local_stats, _engtool_registry, _relevant_citations
-    global _table_blocks_provider
+    global _table_blocks_provider, _table_sql
     if normalize_query is not _UNSET:
         _query_normalizer = normalize_query
     if knowledge_local is not _UNSET:
@@ -115,6 +120,8 @@ def register_agent_search(
         _relevant_citations = relevant_citations
     if table_blocks is not _UNSET:
         _table_blocks_provider = table_blocks
+    if table_sql is not _UNSET:
+        _table_sql = table_sql
 
 
 def get_query_normalizer() -> Optional[QueryNormalizerFn]:
@@ -147,3 +154,7 @@ def get_relevant_citations() -> Optional[RelevantCitationsFn]:
 
 def get_table_blocks_provider() -> Optional[TableBlocksProviderFn]:
     return _table_blocks_provider
+
+
+def get_table_sql_local() -> Optional[TableSqlFn]:
+    return _table_sql

@@ -8,6 +8,7 @@ scope（library_id/doc_ids）随行透传；rerank 与装配由调用方负责�
 - POST /internal/entity-search  图谱实体检索（供 agent_tools entity_search 走 HTTP）
 - GET  /internal/doc-nodes      文档节点清单（供 policy_query/agent 加载 scope 走 HTTP）
 - POST /internal/graph-append-note  图谱实体描述追加标记（供 dream_cycle 孤儿实体收编走 HTTP）
+- POST /internal/table-sql      表内数据查询（单表虚拟视图，2026-11-14 问表施工）
 """
 import logging
 from typing import Any, Dict, List, Optional
@@ -204,3 +205,25 @@ def doc_read_internal(request: DocReadInternalRequest) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         logger.warning("doc-read 失败: %s", exc, exc_info=True)
         return {"error": f"批量读页失败: {exc}"}
+
+
+class TableSqlInternalRequest(BaseModel):
+    table_id: str
+    sql: str = ""  # 空＝取 schema 卡片（列名/类型/样例值）
+    library_id: str = ""  # 空＝默认单文件 + groups/*.sqlite 扫描
+
+
+@retrieve_router.post("/internal/table-sql")
+def table_sql_internal(request: TableSqlInternalRequest) -> Dict[str, Any]:
+    """表内数据查询：guard 预检 + 内存单表执行（失败回结构化 {ok, error_code, hint}）。"""
+    from docs_core.step09_query.table_sql import run_table_sql
+
+    try:
+        return run_table_sql(
+            table_id=request.table_id,
+            sql=request.sql,
+            library_id=request.library_id.strip() or None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("table-sql 失败: %s", exc, exc_info=True)
+        return {"ok": False, "error_code": "internal_error", "message": f"表查询失败: {exc}"}

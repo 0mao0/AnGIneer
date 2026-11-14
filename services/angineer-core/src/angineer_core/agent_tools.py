@@ -1494,6 +1494,130 @@ class StatsAdapter:
         )
 
 
+class TableSqlAdapter:
+    """表内数据查询工具（2026-11-14 问表施工，Wren 思路：schema 卡片→单表 SELECT→结构化报错自纠）。"""
+
+    @staticmethod
+    def table_sql(
+        *,
+        default_library_id: Optional[str] = None,
+        marker_allocator: Optional[MarkerAllocator] = None,
+        retrieval_client: Any = None,
+    ) -> AgentTool:
+        def handler(
+            table_id: Optional[str] = None,
+            sql: Optional[str] = None,
+            library_id: Optional[str] = None,
+            **_kwargs: Any,
+        ) -> Dict[str, Any]:
+            tid = str(table_id or "").strip()
+            if not tid:
+                return {"error": "缺少 table_id 参数（先用 table_search 定位表，取结果里的 table_id）"}
+            # 库语义与 knowledge_stats 同口径：空=会话库；all/*/全部=全库扫描
+            raw = str(library_id).strip() if library_id is not None else ""
+            if raw.lower() in ("all", "*", "全部"):
+                effective_library: Optional[str] = None
+            else:
+                effective_library = raw or default_library_id or None
+
+            payload: Optional[Dict[str, Any]] = None
+            client = retrieval_client
+            if client is None:
+                from angineer_core.docs_retrieval_client import client_from_env
+
+                client = client_from_env()
+            if client is not None:
+                try:
+                    payload = client.table_sql(
+                        table_id=tid, sql=str(sql or ""), library_id=effective_library or ""
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("docs-api table-sql 失败，回退本地进程内查询: %s", exc)
+            if payload is None:
+                from angineer_core import ports
+
+                local = ports.get_table_sql_local()
+                if local is None:
+                    return {"error": "表查询不可用（HTTP 未配置且本地端口未注册）"}
+                payload = local(table_id=tid, sql=str(sql or ""), library_id=effective_library)
+
+            if not isinstance(payload, dict):
+                return {"error": "表查询返回异常载荷"}
+            if payload.get("error"):
+                return {"error": str(payload["error"])}
+            if not payload.get("ok"):
+                hint = str(payload.get("hint") or "")
+                return {
+                    "error": (
+                        f"[{payload.get('error_code', 'table_sql_error')}] {payload.get('message', '查询失败')}"
+                        + (f"（提示：{hint}）" if hint else "")
+                    )
+                }
+            if payload.get("mode") == "schema":
+                return payload  # 列目录无数据证据，供模型写 SQL；终答证据由 result 调用提供
+
+            from angineer_core.docs_retrieval_client import RetrievedItem
+
+            title = str(payload.get("table_title") or "")
+            doc_id = str(payload.get("doc_id") or "")
+            items: List[Any] = []
+            for row in payload.get("rows") or []:
+                pairs = [f"{key}: {value}" for key, value in row.items() if value not in (None, "")]
+                if not pairs:
+                    continue
+                items.append(
+                    RetrievedItem(
+                        item_id=f"{tid}#r{row.get('序号', len(items) + 1)}",
+                        entity_type="table_row",
+                        doc_id=doc_id,
+                        title=title,
+                        text=f"表：{title} | " + " | ".join(pairs) if title else " | ".join(pairs),
+                        score=1.0,
+                        metadata={
+                            "table_id": tid,
+                            "row_index": row.get("序号"),
+                            "page_start": payload.get("page_start"),
+                        },
+                    )
+                )
+            if not items:
+                return {"error": "查询成功但没有可展示的数据行（检查 WHERE 条件是否过严）"}
+            result = _assemble_search_result(
+                query=str(sql or ""), items=items, library_id=effective_library or "default",
+                doc_title_map={}, prefix="Q",
+                marker_allocator=marker_allocator, rerank=False, task_type="table_qa",
+                kind="table", source="table_sql",
+            )
+            result["table_id"] = tid
+            result["executed_sql"] = payload.get("executed_sql") or ""
+            result["row_count"] = payload.get("row_count")
+            result["truncated"] = bool(payload.get("truncated"))
+            if payload.get("truncated"):
+                result["note"] = "结果已截断，需要更多行请改写 SQL（加 WHERE 收窄或用聚合）"
+            return result
+
+        return AgentTool(
+            name="table_sql",
+            description=(
+                "对某张已定位的表做数据查询（取值/筛选/聚合）。流程：先 table_search 找到表并看到行值，"
+                "再调本工具——sql 传空先拿列目录（列名/类型/样例值），照列目录写单表 SELECT（表名固定 t、"
+                "禁分号、自动限行数）带 sql 再调用执行。列名写错会报错并列出可用列，按提示改正重试；"
+                "只做单表查询，跨表/条文内容问题用 knowledge_search。"
+            ),
+            parameters_schema={
+                "type": "object",
+                "properties": {
+                    "table_id": {"type": "string", "description": "table_search 结果 metadata 里的 table_id"},
+                    "sql": {"type": "string", "description": "单表 SELECT（表名 t）；传空=先取列目录"},
+                    "library_id": {"type": "string", "description": "表所在库；缺省=当前会话库，跨库扫描传 \"all\""},
+                },
+                "required": ["table_id"],
+            },
+            handler=handler,
+            read_only=True,
+        )
+
+
 class SopRunnerAdapter:
     """SOP 执行工具（P4 接入）：IntentClassifier 路由 → SopRunner.run_sop → 步骤 trace。"""
 

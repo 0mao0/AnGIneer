@@ -14,6 +14,7 @@ from angineer_core.agent_tools import (
     RetrieverAdapter,
     SopRunnerAdapter,
     StatsAdapter,
+    TableSqlAdapter,
     ToolSchemaAdapter,
 )
 from angineer_core.prompts.agent_configs import (  # noqa: F401  # P5 资产化后 re-export，保持旧导入兼容
@@ -416,6 +417,15 @@ def _followup_question_enabled() -> bool:
     return os.getenv("ANGINEER_FOLLOWUP_QUESTION", "true").strip().lower() in ("true", "1", "yes", "on")
 
 
+def _table_sql_enabled() -> bool:
+    """问表工具总闸 ANGINEER_TABLE_SQL（2026-11-14，默认关）。
+
+    上线闸＝evals 新题集数值判分达标（table-query 集 run-now 配对基线）；
+    关＝table_sql 不进任何工具清单，存量题的工具面与 prompt 逐字节不变。
+    """
+    return os.getenv("ANGINEER_TABLE_SQL", "").strip().lower() in ("true", "1", "yes", "on")
+
+
 def _complex_followup_question_enabled() -> bool:
     """L3/L4（复杂档）末尾追问开关：ANGINEER_COMPLEX_FOLLOWUP_QUESTION，默认关。
 
@@ -564,6 +574,15 @@ def build_qa_config(
         # knowledge_stats 下沉 L1 统一工具箱（废 meta_query 路由第二步，2026-10-02）：
         # 统计题与正文题同档、模型按工具描述自选；工具描述已把「只在问知识库本身」边界写死（§2.5 暴露面）
         ordered.append(StatsAdapter.knowledge_stats(default_library_id=library_id))
+        # 问表工具（2026-11-14，默认关）只挂查表档（table_first/L2）：文字题工具面零增量，
+        # 兑现「不动 L1、五路成本不变」；闸见 _table_sql_enabled
+        if _table_sql_enabled() and table_first:
+            ordered.append(
+                TableSqlAdapter.table_sql(
+                    default_library_id=library_id,
+                    marker_allocator=marker_allocator,
+                )
+            )
         # 计算器进 QA 工具箱（2026-10-07）：此前只在 complex 档，QA 档数值题全靠心算
         # （FinanceBench 150 题 0 次调用、数值小错即源于此）；协议侧计算纪律规则
         # （tool_codec 规则 8）以工具在清单里为前提。
@@ -948,6 +967,13 @@ def build_complex_config(
             RetrieverAdapter.doc_search(library_id=library_id, library_ids=library_ids),
             RetrieverAdapter.doc_read(library_id=library_id, library_ids=library_ids),
         ]
+        if _table_sql_enabled():  # 问表（默认关）：complex 档查表题同样先定位再 SQL（闸见 QA 档注释）
+            qa_tools.append(
+                TableSqlAdapter.table_sql(
+                    default_library_id=library_id,
+                    marker_allocator=marker_allocator,
+                )
+            )
         effective_tools = [
             *qa_tools,
             SopRunnerAdapter.sop_execute(
