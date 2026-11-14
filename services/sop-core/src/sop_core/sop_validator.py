@@ -4,10 +4,126 @@
 用于生成侧落盘前与 API 创建/更新/发布前的统一闸门。
 """
 import re
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from angineer_core.base_contracts import SOP, Step
 from sop_core.sop_loader import _is_known_tool
+
+# 规则 6 附加深检（2026-11-14，Wren dry-plan 对照）：calculator 公式发布前
+# 静态试解析——「非空但一执行必炸」（括号不闭合/危险关键字/裸引用未声明变量）
+# 拦在发布闸，不放到运行时才报「表达式语法错误 / 表达式包含未知量」。
+# engtools/sympy 与 CalculatorTool 同为可选依赖（sop-core 独立装可缺，缺则跳过深检）。
+try:
+    from engtools.CalculatorTool import Calculator as _Calculator
+except Exception:
+    _Calculator = None
+try:
+    import sympy as _sp
+except Exception:
+    _sp = None
+
+_ENGINE_PRECHECK = _Calculator is not None and _sp is not None
+_CALC_ENGINE = _Calculator() if _Calculator is not None else None
+
+_PLACEHOLDER_RE = re.compile(r"\$\{([^}]+)\}")
+# 与 Calculator.run 的恒等号判定同步（排除比较运算符，2026-10-18 实踩注释同源）
+_EQUATION_RE = re.compile(r"(?<![<>!=])=(?!=)")
+
+
+def _static_check_calculator(
+    step: Step,
+    produced: set,
+    required_keys: Optional[List[str]],
+) -> List[str]:
+    """calculator 步骤公式静态预检（仅在 _ENGINE_PRECHECK 时调用）。
+
+    与运行时同序：${} 占位符先行（记录变量名，换成可解析标记）→ 引擎同款
+    _clean_expression → _is_safe_expression → sympy 试解析 → 变量闭包。
+    方程路径（含单等号）允许未知量（solve_for 语义），只查格式与可解析。
+    """
+    problems: List[str] = []
+    inputs = step.inputs if isinstance(step.inputs, dict) else {}
+    var_names = set()
+    variables = inputs.get("variables")
+    if isinstance(variables, dict):
+        var_names = {str(k) for k in variables.keys()}
+
+    raw_items: List[Any]
+    if inputs.get("expressions"):  # 与 run() 同口径：空列表落回单表达式路径
+        raw_items = list(inputs["expressions"])
+    else:
+        raw_items = [inputs.get("expression")]
+
+    required_set = set(required_keys or []) if required_keys is not None else None
+    allowed = produced | var_names | {"user_query"}
+
+    for index, raw in enumerate(raw_items):
+        suffix = f"（expressions[{index}]）" if len(raw_items) > 1 else ""
+        text = raw if isinstance(raw, str) else str(raw)
+        if not text.strip():
+            problems.append(
+                f"步骤 {step.id}{suffix} 表达式为空（运行时将以「表达式不能为空」空转失败）"
+            )
+            continue
+
+        placeholder_names: List[str] = []
+
+        def _sub(match: "re.Match[str]") -> str:
+            placeholder_names.append(match.group(1))
+            return f"_ph{len(placeholder_names) - 1}_"
+
+        substituted = _PLACEHOLDER_RE.sub(_sub, text)
+        cleaned = _CALC_ENGINE._clean_expression(substituted)
+        if not _CALC_ENGINE._is_safe_expression(cleaned):
+            problems.append(
+                f"步骤 {step.id}{suffix} 表达式包含不允许的字符或操作: {text[:80]}"
+            )
+            continue
+
+        locals_map = _CALC_ENGINE._build_sympy_locals({k: 1.0 for k in var_names}, None)
+        is_equation = bool(_EQUATION_RE.search(cleaned))
+        try:
+            if is_equation:
+                parts = cleaned.split("=")
+                if len(parts) != 2:
+                    problems.append(
+                        f"步骤 {step.id}{suffix} 方程格式错误，请使用单个等号: {text[:80]}"
+                    )
+                    continue
+                for part in parts:
+                    _sp.sympify(part, locals=locals_map)
+                continue
+            expr = _sp.sympify(cleaned, locals=locals_map)
+        except Exception as exc:
+            problems.append(
+                f"步骤 {step.id}{suffix} 表达式不可解析: {exc}（原文: {text[:80]}）"
+            )
+            continue
+
+        if not is_equation:
+            # sympify 标准变换会剥符号尾下划线（_ph0_ → _ph0），两种形态都要豁免
+            placeholder_tokens = {t for i in range(len(placeholder_names))
+                                  for t in (f"_ph{i}_", f"_ph{i}")}
+            free = {str(s) for s in expr.free_symbols}
+            undeclared = free - allowed - placeholder_tokens
+            if undeclared:
+                problems.append(
+                    f"步骤 {step.id}{suffix} 表达式引用未声明变量: "
+                    f"{'、'.join(sorted(undeclared))}（无产出步骤、未在 variables 声明，"
+                    "运行时将报「表达式包含未知量」）"
+                )
+        # ${名} 可解性只在 blackboard.required 已声明时可判（未声明=入参不设防，
+        # 与规则 4 同口径；未解析的 ${名} 运行时残留为字面量→未知量）
+        if required_set is not None:
+            for name in placeholder_names:
+                if name == "user_query" or name in produced or name in required_set:
+                    continue
+                problems.append(
+                    f"步骤 {step.id}{suffix} 引用的 ${{{name}}} 既非初始输入"
+                    "（blackboard.required）也无任何步骤产出，运行时将无法解析"
+                )
+
+    return problems
 
 
 def _prepare_step_dict(step: Any) -> Dict[str, Any]:
@@ -119,6 +235,7 @@ def validate_sop(sop: SOP) -> List[str]:
     # 规则 4：inputs/outputs 为 dict；blackboard.required 闭包检查
     produced = set()
     referenced = set()
+    required_keys: Optional[List[str]] = None
     for step in steps:
         if not isinstance(step.inputs, dict):
             problems.append(f"步骤 {step.id} 的 inputs 必须为对象")
@@ -137,6 +254,7 @@ def validate_sop(sop: SOP) -> List[str]:
             if required is not None and not isinstance(required, list):
                 problems.append("blackboard.required 必须为数组")
             elif required:
+                required_keys = [k for k in required if isinstance(k, str) and k]
                 for key in required:
                     if not isinstance(key, str) or not key:
                         continue
@@ -176,6 +294,11 @@ def validate_sop(sop: SOP) -> List[str]:
                 f"步骤 {step.id} 为 calculator 但 inputs 缺少 expression"
                 "（运行时将以「表达式不能为空」空转失败）"
             )
+            continue
+
+        # 规则 6 附加：非空之后再做静态预检（引擎缺位时整体跳过，行为退回原口径）
+        if _ENGINE_PRECHECK:
+            problems.extend(_static_check_calculator(step, produced, required_keys))
 
     return problems
 
