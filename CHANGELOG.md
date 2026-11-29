@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.12
+
+- fix: **解析产物图片文件名 64 hex → 16 hex 短名（Windows 260 路径上限修复）**——MinerU 引擎图片名是 `<sha256 全 64 hex>.<ext>`，「会话库 + 中文长文档名 + 带图 PDF」组合下实测总路径 298 字符，超 Windows 默认 260 上限，拷贝报 WinError 3、整篇解析判 failed（2026-11-29 实证）。写路径（`_persist_to_doc`）统一截前 16 hex（64 bit；单文档 ≤10⁴ 张图碰撞概率约 2.7×10⁻¹²）：images/ 目录、content.md、content_list / middle / model / layout JSON、edited/current.md 引用同批改写，产物自洽；origin.zip 归档保留引擎原名
+- fix: **图片去重语义保持不变**——同内容同短名合并落盘；不同内容真撞 16 位前缀（概率 ~1e-11）保留长名并告警，引用不改写、产物仍自洽。只影响写路径——历史 64 位长名产物读取不受影响（structure / content.md / images.zip / 图描述按引用路径取文件）。测试 10 例（短名/引用改写/去重/旧名兼容/落盘集成/路径预算）
+
 ## 0.1.11
 
 - fix: **PG 档位 `/api/knowledge/stats` 500（`no such table: parse_records`）**——`compute_knowledge_stats` 的 uploads 段此前恒走 `sqlite3.connect(db_path())`，`KB_STACK=pg` 下解析记录落 PG 的 `parse_records` 表，sqlite 文件为空 → OperationalError，`/stats` 在 PG 环境永久不可用；同款修复 `step09_query/agent_port.py` `local_stats`。现两处均走 `parse_records_store.connect()`（按 `is_pg()` 分档），月份分组表达式按档位切换（`substring(...)` vs `substr(...)`），legacy 行为不变
