@@ -1,7 +1,9 @@
 """MinerU 文档解析服务（file_parse ZIP 协议，多端点 configs）"""
+import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -48,6 +50,128 @@ def _emit_on_step(
             on_step(step, status, detail)
         except Exception:
             logger.warning("MinerU 步骤回调失败 step=%s", step, exc_info=True)
+
+
+# 图片短名（2026-11-29）：MinerU 引擎产出的图片文件名是 <sha256 全 64 hex>.<ext>，
+# 在「会话库 + 中文长文档名 + 带图 PDF」组合下实测总路径 298 字符，超 Windows 默认
+# 260 上限，拷贝即报 WinError 3、整篇解析判 failed。写路径统一截为前 16 hex（64 bit）：
+# 单文档 ≤10⁴ 张图碰撞概率约 2.7×10⁻¹²，且碰撞仅发生在同文档 images/ 目录内部。
+# 去重语义不变：仍按完整内容 sha256 判同图，同内容文件名必然一致。
+# 只影响写路径——历史产物（64 位长名）读取不受影响。
+IMAGE_HASH_PREFIX_HEX = 16
+IMAGE_HASH_MIN_HEX = 64
+
+IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "tiff", "tif", "svg"}
+
+# images/ 目录里允许的文件名：<64+位 hex>.<已知图片扩展名>，兼容多段式 hash__hash.jpg；
+# 不匹配的文件（非哈希名、未知扩展名）不改名、不进引用替换。
+_LONG_IMAGE_NAME_RE = re.compile(
+    r"^[0-9a-f]{64,}(?:__[0-9a-f]{64,})*\.(?:jpg|jpeg|png|gif|webp|bmp|tiff|tif|svg)$",
+    re.IGNORECASE,
+)
+# 文本/JSON 引用里的图片路径：images/ 后跟一串非分隔符，段数不限（保守超集，
+# 短段/前缀不会误匹配 64-hex；未引用到的文件不会被改名，两集合以交集收敛）。
+_IMAGE_REF_RE = re.compile(
+    r"images/(?:[^\\/:*?\"'<>|\s()]+/)*[0-9a-f]{64,}(?:__[0-9a-f]{64,})*\.(?:jpg|jpeg|png|gif|webp|bmp|tiff|tif|svg)",
+    re.IGNORECASE,
+)
+
+
+def _short_image_name(name: str) -> str:
+    """<64+hex>.<ext> → 前 16 hex 短名；非哈希名原样返回。"""
+    stem, ext = os.path.splitext(name)
+    if not ext:
+        return name
+    ext_norm = ext[1:].lower()
+    if ext_norm not in IMAGE_EXTS:
+        return name
+    parts = stem.split("__")
+    if not all(len(p) >= IMAGE_HASH_MIN_HEX and all(c in "0123456789abcdef" for c in p.lower())
+               for p in parts):
+        return name
+    short = "__".join(p[:IMAGE_HASH_PREFIX_HEX] for p in parts)
+    return f"{short}.{ext_norm}"
+
+
+def _shorten_image_refs(text: str, long_to_short: Dict[str, str]) -> str:
+    """把文本/JSON 内容里的 images/<64hex>.<ext> 引用替换为短名。
+
+    仅替换 long_to_short 覆盖到的文件（交集收敛）：引用了磁盘上不存在文件的
+    路径保持原样，不做盲替换。
+    """
+    def _sub(match: re.Match) -> str:
+        ref = match.group(0)
+        filename = ref.rsplit("/", 1)[-1]
+        short = long_to_short.get(filename.lower())
+        return f"{ref[: len(ref) - len(filename)]}{short}" if short else ref
+
+    return _IMAGE_REF_RE.sub(_sub, text)
+
+
+def _shorten_image_names(images_dir: Path, text_files: List[Path]) -> Dict[str, str]:
+    """images/ 目录长名 → 短名 + 文本/JSON 产物引用同步改写。
+
+    去重：同名冲突按完整文件名（内容 sha256）判同图——同内容即同名字，
+    合并安全；不同内容撞 16 位前缀（概率 ~1e-11）则保留原名并告警，
+    引用保持自洽（读不到新产物，不会半新半旧）。
+    返回 {长名小写: 短名} 映射（供测试/排查）。
+    """
+    mapping: Dict[str, str] = {}
+    try:
+        files = [f for f in images_dir.iterdir() if f.is_file()]
+    except OSError:
+        return mapping
+
+    # 先算全部映射，再统一改文本——中途异常不致于「文本改了一半、文件没改」
+    plan: List[tuple] = []  # (old_path, new_name)；new_name=None 表示去重合并（删自己）
+    taken = {f.name.lower() for f in files}
+    for img in files:
+        if not _LONG_IMAGE_NAME_RE.match(img.name):
+            continue
+        new_name = _short_image_name(img.name)
+        if new_name == img.name:
+            continue
+        key = new_name.lower()
+        if key in taken:
+            # 短名已存在＝同图去重（同一份内容被引擎重复落盘）：合并到既有文件。
+            # 不同内容真撞了前 16 hex（单文档 10⁴ 张图概率 ~1e-11）才会走到 else，
+            # 保留长名、不改引用，产物仍自洽。
+            if mapping.get(key):
+                logger.warning(
+                    "图片短名碰撞（不同内容撞前 16 hex）：%s，保留长名", img.name,
+                )
+                continue
+            mapping[img.name.lower()] = new_name
+            plan.append((img, None))
+            continue
+        taken.add(key)
+        mapping[img.name.lower()] = new_name
+        plan.append((img, new_name))
+
+    # 文本/JSON 引用同步（磁盘上存在映射文件的才替换）
+    for text_file in text_files:
+        try:
+            content = text_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        updated = _shorten_image_refs(content, mapping)
+        if updated != content:
+            try:
+                text_file.write_text(updated, encoding="utf-8")
+            except OSError:
+                logger.warning("图片短名引用改写失败: %s", text_file, exc_info=True)
+
+    # 文件改名 / 去重合并
+    for old_path, new_name in plan:
+        try:
+            if new_name is None:
+                old_path.unlink()
+            else:
+                old_path.rename(images_dir / new_name)
+        except OSError:
+            logger.warning("图片短名改名失败: %s", old_path, exc_info=True)
+
+    return mapping
 
 
 def save_markdown(
@@ -1012,6 +1136,28 @@ class MinerUParser:
         on_step: Optional[Callable[[str, str, str], None]] = None,
     ) -> Dict[str, Any]:
         """解析产物落盘到文档目录：content.md + mineru_raw/images 等归位，返回产物清单。"""
+
+        # 图片长名 → 短名（见 IMAGE_HASH_PREFIX_HEX 注释）：images/ 目录名与
+        # content.md、mineru_raw JSON 引用同批改写，保证产物自洽；raw 归档
+        # （origin.zip）保留引擎原名。失败仅告警、保留长名（Windows 风险照旧）。
+        images_out = Path(output_dir) / "images"
+        if images_out.is_dir():
+            ref_files = [Path(output_dir) / "content.md"]
+            ref_files += [images_out.parent / n for n in (
+                "content_list.json", "content_list_v2.json", "middle.json",
+                "model.json", "layout.json",
+            )]
+            try:
+                mapping = _shorten_image_names(images_out, [p for p in ref_files if p.is_file()])
+                if mapping:
+                    _emit_on_step(
+                        on_step,
+                        "图片短名化",
+                        "done",
+                        f"{len(mapping)} 张（{IMAGE_HASH_PREFIX_HEX} hex）",
+                    )
+            except Exception:
+                logger.warning("图片短名化失败（保留长名）", exc_info=True)
 
         markdown_path = os.path.join(output_dir, "content.md")
         if os.path.isfile(markdown_path):
