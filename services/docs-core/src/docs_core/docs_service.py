@@ -553,6 +553,17 @@ class DocsService:
             )
             file_storage.delete_document(node.library_id, node.id)
             self._delete_document_graph_data(node.library_id, node.id)
+        # 目录元数据同样按文档清：只按 doc_id 取候选的目录谓词通道会继续命中已删文档
+        try:
+            from docs_core.step09_query.doc_search import delete_catalog_docs
+
+            by_library: Dict[str, List[str]] = {}
+            for node in document_nodes:
+                by_library.setdefault(node.library_id, []).append(node.id)
+            for library_id, ids in by_library.items():
+                delete_catalog_docs(library_id, ids)
+        except Exception:  # noqa: BLE001 — 目录清理失败不影响文档删除
+            logger.warning("删除文档时清理 doc_catalog 失败", exc_info=True)
 
     # 回收无主的 inbox 源文件副本（2026-11-29 需求·二）。
     # 必须在节点行删除、库内 source 目录移除之后调用：硬链接计数与路径引用

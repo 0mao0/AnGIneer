@@ -669,6 +669,37 @@ def catalog_date_coverage(conn: sqlite3.Connection, library_id: str) -> Dict[str
     }
 
 
+def delete_catalog_docs(library_id: str, doc_ids: List[str]) -> int:
+    """删除文档时清 doc_catalog 行（2026-11-30）。
+
+    目录谓词通道（``filename_contains``/``doc_type``）与标题命中直接读 catalog，
+    按 doc_id 返回候选；行不删则已删文档仍会以幽灵卡片进入枚举视图。
+    目录库不存在或没有该表时静默返回 0（PG 档不写 catalog，天然无副作用）。
+    """
+    from pathlib import Path as _Path
+
+    ids = [str(d) for d in (doc_ids or []) if str(d or "").strip()]
+    if not ids or not _Path(resolve_index_db_path(library_id)).exists():
+        return 0
+    conn = _connect(library_id)
+    try:
+        if not has_catalog(conn):
+            return 0
+        deleted = 0
+        for start in range(0, len(ids), 400):
+            chunk = ids[start : start + 400]
+            marks = ",".join("?" * len(chunk))
+            cur = conn.execute(
+                f"delete from doc_catalog where library_id=? and doc_id in ({marks})",
+                [library_id, *chunk],
+            )
+            deleted += max(cur.rowcount or 0, 0)
+        conn.commit()
+        return deleted
+    finally:
+        conn.close()
+
+
 def upsert_catalog_doc(
     *,
     library_id: str,

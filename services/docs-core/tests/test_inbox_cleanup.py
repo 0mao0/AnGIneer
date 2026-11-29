@@ -152,6 +152,34 @@ class TestDeleteNodeInbox:
         assert not target.exists(), "最后一个引用删除后副本应回收"
 
 
+class TestDeleteNodeCatalog:
+    def test_delete_node_clears_doc_catalog(self, tmp_path):
+        from docs_core.docs_service import get_docs_service
+        from docs_core.library_registry import resolve_index_db_path
+        from docs_core.step09_query.doc_search import upsert_catalog_doc
+
+        ks = get_docs_service()
+        ks.create_library("lib-catalog-del", "目录清理", "test")
+        target = _make_inbox_file(tmp_path, "ffff6666-目录.pdf")
+        ks.register_document("lib-catalog-del", str(target), doc_id="doc-cat-1", title="目录")
+        upsert_catalog_doc(
+            library_id="lib-catalog-del", doc_id="doc-cat-1", filename="目录.pdf"
+        )
+
+        def catalog_rows():
+            conn = sqlite3.connect(str(resolve_index_db_path("lib-catalog-del")))
+            try:
+                return conn.execute(
+                    "SELECT COUNT(*) FROM doc_catalog WHERE doc_id='doc-cat-1'"
+                ).fetchone()[0]
+            finally:
+                conn.close()
+
+        assert catalog_rows() == 1, "前置：目录行已写入"
+        assert ks.delete_node("doc-cat-1") is True
+        assert catalog_rows() == 0, "删文档必须清 doc_catalog，否则枚举视图出幽灵卡片"
+
+
 class TestDeleteLibraryInbox:
     def _service(self):
         from docs_core.docs_service import get_docs_service
