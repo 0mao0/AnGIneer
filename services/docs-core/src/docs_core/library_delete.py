@@ -243,6 +243,54 @@ def _node_ids(service: Any, library_id: str) -> List[str]:
     return [str(n.id) for n in getattr(service, "nodes", []) if str(getattr(n, "library_id", "")) == library_id]
 
 
+def _node_file_paths(service: Any, library_id: str) -> List[str]:
+    """该库文档节点的 file_path 清单（删库前快照，供 inbox 源副本回收）。
+
+    口径同 ``_node_ids``：优先 meta 库，读不到退回内存；读不到就返回空表
+    （清理端会因「无候选」而不动文件，宁留不误删）。
+    """
+    from .pg_support import is_pg
+
+    meta_store = getattr(service, "meta_store", None)
+    if is_pg():
+        if meta_store is None:
+            return []
+        try:
+            conn = meta_store.connect()
+            try:
+                return [str(r[0]) for r in conn.execute(
+                    "SELECT file_path FROM nodes WHERE library_id = ? "
+                    "AND file_path IS NOT NULL AND file_path != ''",
+                    (library_id,),
+                ).fetchall()]
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001
+            logger.warning("PG 读取 meta file_path 失败: library=%s", library_id, exc_info=True)
+            return []
+    db_path = getattr(meta_store, "db_path", None)
+    if db_path and Path(db_path).exists():
+        try:
+            conn = create_connection(Path(db_path))
+            try:
+                return [str(r[0]) for r in conn.execute(
+                    "SELECT file_path FROM nodes WHERE library_id = ? "
+                    "AND file_path IS NOT NULL AND file_path != ''",
+                    (library_id,),
+                )]
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            logger.warning("读取 meta file_path 失败: library=%s", library_id, exc_info=True)
+            return []
+    return [
+        str(getattr(node, "file_path", "") or "")
+        for node in getattr(service, "nodes", [])
+        if str(getattr(node, "library_id", "")) == library_id
+        and str(getattr(node, "file_path", "") or "")
+    ]
+
+
 def _clear_vectors(service: Any, library_id: str, collection: str, node_ids: List[str]) -> None:
     """共享 collection：一次 filter library_id 删点；其他 provider 回退逐篇。"""
     store = getattr(service, "vector_store", None)
@@ -557,6 +605,8 @@ def delete_library_data(
 
     collection = (record.collection if record else "") or library_registry.resolve_collection(library_id)
     node_ids = _node_ids(service, library_id)
+    # inbox 源副本候选：删 meta 行之前快照（行删了就取不到 file_path 了）
+    inbox_candidates = _node_file_paths(service, library_id)
     total = len(node_ids)
 
     _notify(progress, "vectors", 0, total)
@@ -579,6 +629,14 @@ def delete_library_data(
         pass
     gc.collect()
     _remove_library_dirs(library_id)
+    # inbox 源副本回收：必须在库目录移除之后（硬链接计数才反映真实剩余引用）
+    _notify(progress, "inbox", total, total)
+    try:
+        from .inbox_cleanup import cleanup_inbox_sources
+
+        cleanup_inbox_sources(inbox_candidates, meta_store=getattr(service, "meta_store", None))
+    except Exception:  # noqa: BLE001 — 清理失败不能把删库判失败
+        logger.warning("inbox 源文件清理失败（删库已生效）: library=%s", library_id, exc_info=True)
     _notify(progress, "graph", total, total)
     _delete_graph(library_id)
 
