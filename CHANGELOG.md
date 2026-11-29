@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.13
+
+- fix: **inbox 源文件副本随文档/整库删除回收（无界增长修复）**——单文档入库把源文件复制到 `<数据根>/knowledge/inbox/`（DredgeAI knowledge-gateway 既有做法，节点 `file_path` 指向该副本），此前 `delete_node` 与整库删除都不清理，实测一天测试积 10 份。新增 `docs_core.inbox_cleanup`：删除收尾按「其余节点（含软删，可恢复）无同路径 `file_path`」且「文件 `st_nlink == 1`（无硬链接别名）」判定无主后回收；只动 inbox 目录内文件，引用信息读不到一律不删，异常只告警、不影响删除结果
+- fix: **清理顺序契约**——`delete_node` 在节点行删除后、`delete_library` 在库目录移除后执行清理：硬链接计数只在库内 source 别名删净后才归 1，顺序反了会把共享硬链接误判为有主、副本永久泄漏。`delete_library` 的 `file_path` 快照在清 meta 行之前采集（行删后取不到）。测试 12 例（最后引用删除/跨库引用保留/硬链接保留/非 inbox 与近似前缀目录不动/引用不可读不删/删文档与删库两端集成）
+- fix: **删文档同步清 `doc_catalog`（枚举视图幽灵卡片）**——目录谓词通道（`filename_contains`/`doc_type`）与标题命中只按 `doc_id` 从 catalog 取候选，行不删则已删文档仍以幽灵卡片进入枚举结果（整库删除原本已清、单文档删除漏了）。新增 `doc_search.delete_catalog_docs`，`_purge_document_artifacts` 按库分组清理；目录库缺失/无表静默 0，PG 档不写 catalog 无副作用；异常只告警、不影响删除结果
+
 ## 0.1.12
 
 - fix: **解析产物图片文件名 64 hex → 16 hex 短名（Windows 260 路径上限修复）**——MinerU 引擎图片名是 `<sha256 全 64 hex>.<ext>`，「会话库 + 中文长文档名 + 带图 PDF」组合下实测总路径 298 字符，超 Windows 默认 260 上限，拷贝报 WinError 3、整篇解析判 failed（2026-11-29 实证）。写路径（`_persist_to_doc`）统一截前 16 hex（64 bit；单文档 ≤10⁴ 张图碰撞概率约 2.7×10⁻¹²）：images/ 目录、content.md、content_list / middle / model / layout JSON、edited/current.md 引用同批改写，产物自洽；origin.zip 归档保留引擎原名。对外 API（structure、content.md 下载、images.zip 打包）读落盘产物、自动跟随短名，无需另改
