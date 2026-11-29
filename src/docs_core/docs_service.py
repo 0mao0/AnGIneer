@@ -553,6 +553,33 @@ class DocsService:
             )
             file_storage.delete_document(node.library_id, node.id)
             self._delete_document_graph_data(node.library_id, node.id)
+        # 目录元数据同样按文档清：只按 doc_id 取候选的目录谓词通道会继续命中已删文档
+        try:
+            from docs_core.step09_query.doc_search import delete_catalog_docs
+
+            by_library: Dict[str, List[str]] = {}
+            for node in document_nodes:
+                by_library.setdefault(node.library_id, []).append(node.id)
+            for library_id, ids in by_library.items():
+                delete_catalog_docs(library_id, ids)
+        except Exception:  # noqa: BLE001 — 目录清理失败不影响文档删除
+            logger.warning("删除文档时清理 doc_catalog 失败", exc_info=True)
+
+    # 回收无主的 inbox 源文件副本（2026-11-29 需求·二）。
+    # 必须在节点行删除、库内 source 目录移除之后调用：硬链接计数与路径引用
+    # 都要反映「真实剩余引用」。失败只告警，不影响删除结果。
+    def _cleanup_inbox_sources(self, document_nodes: List[KnowledgeNode]) -> None:
+        if not document_nodes:
+            return
+        try:
+            from docs_core.inbox_cleanup import cleanup_inbox_sources
+
+            cleanup_inbox_sources(
+                [str(getattr(node, "file_path", "") or "") for node in document_nodes],
+                meta_store=self.meta_store,
+            )
+        except Exception:  # noqa: BLE001 — 清理失败不能把删除判失败
+            logger.warning("inbox 源文件清理失败（删除已生效）", exc_info=True)
 
     # 清理该文档在其库图谱文件中的产物（plan-graph-per-library-split：一库一文件）。
     def _delete_document_graph_data(self, library_id: str, doc_id: str) -> None:
@@ -862,6 +889,7 @@ class DocsService:
         to_delete_set = set(to_delete)
         self.nodes = [node for node in self.nodes if node.id not in to_delete_set]
         self._delete_nodes(to_delete)
+        self._cleanup_inbox_sources(document_nodes)
         if target:
             self._normalize_sibling_orders(target.library_id, target.parent_id)
         return True
