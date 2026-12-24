@@ -23,6 +23,12 @@ from docs_core.step04_structure.shared.page_role_classifier import (
     PageRole, classify_page_roles, detect_body_start_page, is_page_furniture,
     page_role_for_block, resolve_document_part,
 )
+from docs_core.step04_structure.shared.table_cells import table_html_to_plain_text
+from docs_core.step04_structure.shared.table_recovery import (
+    SOURCE_CONTENT_LIST_V1,
+    SOURCE_CONTENT_LIST_V2,
+    recover_table_html_assets,
+)
 
 
 def now_iso() -> str:
@@ -113,7 +119,10 @@ def extract_plain_text(block_type: str, content: dict[str, Any]) -> str:
     if block_type == "table":
         cap = collect_from_spans(content.get("table_caption"))
         foot = collect_from_spans(content.get("table_footnote"))
-        return " ".join([x for x in [cap, foot] if x]).strip()
+        body = table_html_to_plain_text(
+            content.get("html") or content.get("table_html") or content.get("table_body")
+        )
+        return " ".join([x for x in [cap, body, foot] if x]).strip()
     if block_type == "image":
         cap = collect_from_spans(content.get("image_caption"))
         foot = collect_from_spans(content.get("image_footnote"))
@@ -2110,6 +2119,24 @@ def build_structured_from_rawfiles(
     
     if not parsed_blocks:
         return StructuredResult(stats={"error": "no_parsed_blocks", "raw_dir": str(raw_dir)})
+
+    # v2 的 table.content.html 可能为空，但同次解析的旧 content_list / middle /
+    # 原始 content.md 仍有表体。先恢复原始表 HTML，再提取 plain_text、语义和
+    # 单元格坐标；否则后续所有表格派生字段都会一起变空。
+    table_primary_source = (
+        SOURCE_CONTENT_LIST_V1
+        if not (raw_dir / "content_list_v2.json").exists()
+        and (raw_dir / "content_list.json").exists()
+        else SOURCE_CONTENT_LIST_V2
+    )
+    table_html_info, table_html_recovery_stats = recover_table_html_assets(
+        parsed_blocks,
+        raw_dir,
+        middle_payload,
+        page_size_map=page_size_map,
+        extra_markdown_paths=[raw_dir / "content.md", parsed_dir / "content.md"],
+        primary_source=table_primary_source,
+    )
     
     ts = now_iso()
     rows: list[dict[str, Any]] = []
@@ -2129,6 +2156,7 @@ def build_structured_from_rawfiles(
         
         for i, block in enumerate(page_blocks, start=1):
             block_type = str(block.get("type", ""))
+            table_html_meta = table_html_info.get((page_idx, i - 1)) if block_type == "table" else None
             content = block.get("content", {})
             if not isinstance(content, dict):
                 content = {}
@@ -2258,6 +2286,8 @@ def build_structured_from_rawfiles(
                 "table_header_bbox": table_header_bbox,
                 "equation_number_bbox": equation_number_bbox,
                 "middle_idx": middle_idx,
+                "table_html_source": table_html_meta.get("table_html_source") if table_html_meta else None,
+                "table_html_recovered": table_html_meta.get("table_html_recovered") if table_html_meta else None,
             })
     
     continuation_merges = _merge_mineru_continuation_rows(rows, middle_payload)
@@ -2619,6 +2649,8 @@ def build_structured_from_rawfiles(
             "table_type": table_type,
             "table_nest_level": content.get("table_nest_level") if isinstance(content, dict) else None,
             "table_html": table_html,
+            "table_html_source": row.get("table_html_source"),
+            "table_html_recovered": row.get("table_html_recovered"),
             "math_type": math_type,
             "math_content": math_content,
             "formula_number": formula_number,
@@ -2666,6 +2698,8 @@ def build_structured_from_rawfiles(
                     "text_recognition_score": text_recognition_score,
                     "image_path": image_path,
                     "table_html": table_html,
+                    "table_html_source": row.get("table_html_source"),
+                    "table_html_recovered": row.get("table_html_recovered"),
                     "math_content": math_content,
                     "formula_number": formula_number,
                     "formula_body": formula_body,
@@ -2766,6 +2800,7 @@ def build_structured_from_rawfiles(
         "title_candidates": len([row for row in rows if row.get("block_type") == "title"]),
         "continuation_merges": continuation_merges,
         "continuation_text_reattaches": text_reattaches,
+        "table_html_recovery": table_html_recovery_stats,
     }
     
     return StructuredResult(

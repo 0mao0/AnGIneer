@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from docs_core.step04_structure.popo.popo_signal_injector import validate_instruction
+from docs_core.step04_structure.shared.table_cells import table_html_to_plain_text
 
 logger = logging.getLogger(__name__)
 
@@ -206,6 +207,9 @@ def _table_footnote_text(content_json: Dict[str, Any]) -> str:
 def _table_plain_text(content_json: Dict[str, Any]) -> str:
     parts = [
         _table_caption_text(content_json),
+        table_html_to_plain_text(
+            content_json.get("html") or content_json.get("table_html") or content_json.get("table_body")
+        ),
         _table_footnote_text(content_json),
     ]
     return " ".join(part for part in parts if part).strip()
@@ -240,6 +244,7 @@ def _absorb_table(source: Dict[str, Any], target: Dict[str, Any]) -> None:
     source_html = str(source.get("table_html") or "")
     target_html = str(target.get("table_html") or "")
     merged_html = _merge_table_html(source_html, target_html)
+    merged_recovered = bool(source.get("table_html_recovered") or target.get("table_html_recovered"))
     source["table_html"] = merged_html
     source_cj = source.get("content_json") if isinstance(source.get("content_json"), dict) else {}
     target_cj = target.get("content_json") if isinstance(target.get("content_json"), dict) else {}
@@ -258,6 +263,23 @@ def _absorb_table(source: Dict[str, Any], target: Dict[str, Any]) -> None:
     )
     source["page_bboxes"] = _merge_page_bboxes(source, target)
     source["merged_from"] = _merge_merged_from(source, target)
+    # HTML 已经跨页重写：旧语义/单元格坐标不再对应当前表格，交由 merge 后的
+    # enrich 阶段统一重建；来源也改为合并结果，避免仍标成单页原始来源。
+    for key in (
+        "table_semantics",
+        "table_cells",
+        "table_cells_source",
+        "table_cells_confidence",
+        "table_cells_layout_status",
+    ):
+        source.pop(key, None)
+        target.pop(key, None)
+    if merged_html:
+        source["table_html_source"] = "merged"
+        source["table_html_recovered"] = merged_recovered
+    else:
+        source.pop("table_html_source", None)
+        source.pop("table_html_recovered", None)
     image_paths = _merge_image_paths(source, target)
     if image_paths:
         source["image_paths"] = image_paths

@@ -52,9 +52,13 @@ class Block(BaseModel):
     children: List[str] = Field(default_factory=list)
     image_url: Optional[str] = Field(None)
     table_html: Optional[str] = Field(None)
+    table_html_source: Optional[str] = Field(None)
+    table_html_recovered: Optional[bool] = Field(None)
     math_latex: Optional[str] = Field(None)
     table_cells: Optional[List[Dict[str, Any]]] = Field(None)
     table_cells_source: Optional[str] = Field(None)
+    table_cells_confidence: Optional[str] = Field(None)
+    table_cells_layout_status: Optional[str] = Field(None)
 
 
 class OutlineItem(BaseModel):

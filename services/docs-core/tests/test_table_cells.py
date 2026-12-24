@@ -193,6 +193,8 @@ def test_adapt_graph_node_carries_table_cells() -> None:
         "table_cells": [{"row": 0, "col": 0, "rowspan": 1, "colspan": 1,
                         "page_idx": 0, "bbox": [0.0, 0.0, 1.0, 1.0], "text": "a"}],
         "table_cells_source": "estimated",
+        "table_cells_confidence": "low",
+        "table_cells_layout_status": "unusable",
     }
     adapted = adapt_graph_node(raw, 0, "")
     assert adapted["table_cells"] == raw["table_cells"]
@@ -221,3 +223,5 @@ def test_graph_editor_invalidates_table_cells_on_html_change() -> None:
     assert invalidated == ["d:0:1"]
     assert "table_cells" not in after["nodes"][0]
     assert "table_cells_source" not in after["nodes"][0]
+    assert "table_cells_confidence" not in after["nodes"][0]
+    assert "table_cells_layout_status" not in after["nodes"][0]

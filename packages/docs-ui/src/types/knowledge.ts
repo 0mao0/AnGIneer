@@ -92,6 +92,9 @@ export interface DocBlockNode {
   image_paths?: string[] | null
   table_html: string | null
   table_html_corrected?: string | null
+  /** 原始表 HTML 来源；缺失时由同次解析产物恢复，不会是模型补写。 */
+  table_html_source?: string | null
+  table_html_recovered?: boolean | null
   math_content: string | null
   math_content_corrected?: string | null
   formula_number?: string | null
@@ -115,6 +118,19 @@ export interface DocBlockNode {
   footnote_bboxes?: number[][] | null
   content_json?: Record<string, any> | null
   rich_media_order?: Array<{ type: 'image' | 'table' | 'math'; path?: string }> | null
+  table_cells?: Array<{
+    row: number
+    col: number
+    rowspan: number
+    colspan: number
+    text: string
+    page_idx?: number | null
+    /** 为 null 时正文仍可用，但坐标不可用于版式还原。 */
+    bbox?: [number, number, number, number] | null
+  }> | null
+  table_cells_source?: 'estimated' | 'unpositioned' | string | null
+  table_cells_confidence?: 'low' | string | null
+  table_cells_layout_status?: 'unusable' | string | null
 }
 
 export interface FrontMatterDisplayGroup {

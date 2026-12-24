@@ -460,9 +460,13 @@ async def get_blocks(
             parent_block_id=n.get("parent_uid"),
             image_url=n.get("image_path"),
             table_html=n.get("table_html"),
+            table_html_source=n.get("table_html_source"),
+            table_html_recovered=n.get("table_html_recovered"),
             math_latex=n.get("math_content"),
             table_cells=n.get("table_cells"),
             table_cells_source=n.get("table_cells_source"),
+            table_cells_confidence=n.get("table_cells_confidence"),
+            table_cells_layout_status=n.get("table_cells_layout_status"),
         ))
 
     outline_raw = []

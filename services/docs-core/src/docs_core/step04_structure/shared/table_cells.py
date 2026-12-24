@@ -1,12 +1,16 @@
 """表格单元格级坐标估算（step04/shared）。"""
 from __future__ import annotations
 
+import math
 import re
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
 
 
 TABLE_CELLS_SOURCE = "estimated"
+TABLE_CELLS_SOURCE_UNPOSITIONED = "unpositioned"
+TABLE_CELLS_CONFIDENCE_LOW = "low"
+TABLE_CELLS_LAYOUT_UNUSABLE = "unusable"
 
 
 def clean_cell_text(value: Any) -> str:
@@ -78,6 +82,22 @@ def parse_table_grid(table_html: str) -> Dict[str, Any]:
         "rows_count": parser.rows_count,
         "cols_count": parser.cols_count,
     }
+
+
+def table_html_to_plain_text(table_html: Any) -> str:
+    """把表格正文压成可检索的纯文本；每个逻辑单元格只出现一次。
+
+    ``colspan``/``rowspan`` 只在 ``parse_table_grid`` 中占位一次，不会像逐行
+    ``textify_table_html`` 那样为了版式还原重复输出合并单元格。外层表题/脚注的
+    拼接仍由调用方负责，避免把表题混进单元格文本。
+    """
+    grid = parse_table_grid(str(table_html or ""))
+    rows: Dict[int, List[str]] = {}
+    for cell in grid["cells"]:
+        text = clean_cell_text(cell.get("text"))
+        if text:
+            rows.setdefault(int(cell["row"]), []).append(text)
+    return "\n".join(" | ".join(rows[row]) for row in sorted(rows)).strip()
 
 
 def estimate_row_bands(bbox, cells, rows_count):
@@ -168,6 +188,16 @@ def _horizontal_overlap(a, b):
     return max(a[0], b[0]) < min(a[2], b[2])
 
 
+def _has_positionable_bbox(bbox: Any) -> bool:
+    if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
+        return False
+    try:
+        x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
+    except (TypeError, ValueError):
+        return False
+    return all(math.isfinite(v) for v in (x1, y1, x2, y2)) and x2 > x1 and y2 > y1
+
+
 def build_table_cells(table_html, bbox, *, page_idx=0, regions=None):
     grid = parse_table_grid(table_html)
     cells = grid["cells"]
@@ -216,6 +246,24 @@ def build_table_cells(table_html, bbox, *, page_idx=0, regions=None):
     return out
 
 
+def build_unpositioned_table_cells(table_html, *, page_idx=0):
+    """保留单元格文字与网格结构；没有可靠 bbox 时不伪造坐标。"""
+    grid = parse_table_grid(str(table_html or ""))
+    out: List[Dict[str, Any]] = []
+    for cell in grid["cells"]:
+        out.append({
+            "row": cell["row"],
+            "col": cell["col"],
+            "rowspan": cell["rowspan"],
+            "colspan": cell["colspan"],
+            "page_idx": int(page_idx),
+            "bbox": None,
+            "text": cell["text"],
+        })
+    out.sort(key=lambda item: (item["row"], item["col"]))
+    return out
+
+
 def _resolve_regions_for_node(node, bbox, by_page):
     page_bboxes = node.get("page_bboxes")
     if page_bboxes and isinstance(page_bboxes, list):
@@ -260,14 +308,26 @@ def enrich_graph_nodes_table_cells(nodes):
         stats["total_tables"] += 1
         if "table_cells" in node:
             continue
+        # 每次 enrich 都重新判定版式可用性；不得让上一轮的无坐标降级标记
+        # 残留到已经从可靠 bbox 重建单元格的节点上。
+        node.pop("table_cells_confidence", None)
+        node.pop("table_cells_layout_status", None)
         html = node.get("table_html") or ""
         grid = parse_table_grid(html)
         if not grid["cells"]:
             stats["skipped"] += 1
             continue
         bbox = node.get("bbox")
-        if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
-            stats["skipped"] += 1
+        if not _has_positionable_bbox(bbox):
+            cells = build_unpositioned_table_cells(html, page_idx=int(node.get("page_idx") or 0))
+            if not cells:
+                stats["skipped"] += 1
+                continue
+            node["table_cells"] = cells
+            node["table_cells_source"] = TABLE_CELLS_SOURCE_UNPOSITIONED
+            node["table_cells_confidence"] = TABLE_CELLS_CONFIDENCE_LOW
+            node["table_cells_layout_status"] = TABLE_CELLS_LAYOUT_UNUSABLE
+            stats["enriched"] += 1
             continue
         regions = _resolve_regions_for_node(node, bbox, by_page)
         cells = build_table_cells(
@@ -277,7 +337,15 @@ def enrich_graph_nodes_table_cells(nodes):
             regions=regions,
         )
         if not cells:
-            stats["skipped"] += 1
+            cells = build_unpositioned_table_cells(html, page_idx=int(node.get("page_idx") or 0))
+            if not cells:
+                stats["skipped"] += 1
+                continue
+            node["table_cells"] = cells
+            node["table_cells_source"] = TABLE_CELLS_SOURCE_UNPOSITIONED
+            node["table_cells_confidence"] = TABLE_CELLS_CONFIDENCE_LOW
+            node["table_cells_layout_status"] = TABLE_CELLS_LAYOUT_UNUSABLE
+            stats["enriched"] += 1
             continue
         node["table_cells"] = cells
         node["table_cells_source"] = TABLE_CELLS_SOURCE

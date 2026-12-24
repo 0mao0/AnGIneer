@@ -101,7 +101,7 @@ TABLE_TGT = (
 )
 
 
-def _table_node(uid, page_idx, block_seq, html, *, bbox=None, caption=None, footnote=None, table_merge=None, content_json=None):
+def _table_node(uid, page_idx, block_seq, html, *, bbox=None, caption=None, footnote=None, table_merge=None, content_json=None, **extra):
     node = {
         "block_uid": uid,
         "id": uid,
@@ -118,6 +118,7 @@ def _table_node(uid, page_idx, block_seq, html, *, bbox=None, caption=None, foot
         node["table_merge_id"] = table_merge
     if content_json is not None:
         node["content_json"] = content_json
+    node.update(extra)
     return node
 
 
@@ -141,6 +142,37 @@ def test_table_merge_concats_rows_and_dedups_header() -> None:
     assert merged["page_bboxes"][-1]["page_idx"] == 1
     assert merged["merged_from"] == ["d:1:1"]
     assert "table_merge_id" not in merged
+
+
+def test_table_merge_discards_stale_derived_fields_and_keeps_provenance() -> None:
+    src = _table_node(
+        "d:0:1", 0, 1, TABLE_SRC, table_merge="d:1:1",
+        table_html_source="middle_preproc", table_html_recovered=True,
+        table_semantics={"table_type": "data_sheet"},
+        table_cells=[{"row": 0, "col": 0, "text": "旧源表单元格"}],
+        table_cells_source="estimated",
+        table_cells_confidence="low",
+        table_cells_layout_status="unusable",
+    )
+    tgt = _table_node(
+        "d:1:1", 1, 1, TABLE_TGT,
+        table_html_source="content_list_v2", table_html_recovered=False,
+        table_semantics={"table_type": "data_sheet"},
+        table_cells=[{"row": 0, "col": 0, "text": "旧续表单元格"}],
+        table_cells_source="estimated",
+    )
+    updated, _stats = merge_blocks("d", [src, tgt])
+    merged = updated[0]
+    for key in (
+        "table_semantics",
+        "table_cells",
+        "table_cells_source",
+        "table_cells_confidence",
+        "table_cells_layout_status",
+    ):
+        assert key not in merged
+    assert merged["table_html_source"] == "merged"
+    assert merged["table_html_recovered"] is True
 
 
 def test_table_merge_preserves_fragment_image_paths() -> None:
@@ -196,7 +228,9 @@ def test_table_merge_refreshes_plain_text_with_target_footnote() -> None:
     ]
     updated, _ = merge_blocks("d", nodes)
     merged = updated[0]
-    assert merged["plain_text"] == "表1.1.1 钢号 注：单位 mm"
+    assert merged["plain_text"] == (
+        "表1.1.1 钢号 项目 | 数值\n高度 | 100\n宽度 | 200 注：单位 mm"
+    )
     assert merged["footnote"] == "注：单位 mm"
     assert merged["content_json"]["table_footnote"] == [
         {"type": "text", "content": "注：单位 mm"}
@@ -216,7 +250,9 @@ def test_table_merge_inherits_missing_source_caption_from_target() -> None:
     ]
     updated, _ = merge_blocks("d", nodes)
     merged = updated[0]
-    assert merged["plain_text"] == "表1.1.1 钢号"
+    assert merged["plain_text"] == (
+        "表1.1.1 钢号 项目 | 数值\n高度 | 100\n宽度 | 200"
+    )
     assert merged["content_json"]["table_caption"] == [
         {"type": "text", "content": "表1.1.1 钢号"}
     ]
@@ -235,7 +271,7 @@ def test_table_merge_ignores_fragment_caption() -> None:
     ]
     updated, _ = merge_blocks("d", nodes)
     merged = updated[0]
-    assert merged["plain_text"] == ""
+    assert merged["plain_text"] == "项目 | 数值\n高度 | 100\n宽度 | 200"
     assert merged["content_json"].get("table_caption") is None
 
 

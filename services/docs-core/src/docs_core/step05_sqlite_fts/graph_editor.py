@@ -874,6 +874,8 @@ def _invalidate_edited_table_semantics(
             node.pop("table_semantics", None)
             node.pop("table_cells", None)
             node.pop("table_cells_source", None)
+            node.pop("table_cells_confidence", None)
+            node.pop("table_cells_layout_status", None)
             invalidated.append(uid)
     return invalidated
 
