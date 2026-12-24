@@ -2,6 +2,12 @@
 
 All notable changes to AnGIneer are documented here.
 
+## v0.3.12
+
+- 修复解析产物表格内容丢失：`content_list_v2.json` 的表 HTML 为空时，从同次解析的旧 `content_list.json`、`middle.json` 与原始 Markdown 按表回退恢复，保留已有可用主源，透出 `table_html_source` 与 `table_html_recovered`，并正确处理仅旧格式输入的主源与来源标注
+- 表格纯文本纳入真实表体：Solo 与 PoPo 合并表的文本输出不再只有表题和脚注，逻辑单元格按行列输出且合并单元格不重复；跨页合并时清除首表旧语义、单元格与降级标记，合并完成后统一重建
+- 不可靠坐标显式降级：缺少或异常 `bbox`、无法估算单元格时仍输出完整行列、跨行跨列与文字，每格坐标置为 `null`，标记为无坐标、低置信度、不可用于还原版式；可靠坐标仍走原估算路径，重新丰富可清除过期标记，图谱编辑/重建与两套 API、docs-ui 类型同步透传元数据（新增 27 项回归测试，docs-core 独立包 102 passed / 6 skipped）
+
 ## v0.3.11
 
 - 评测·候选集合对账汇总失明修复：`eval_run_detail` 存了逐题 `recall_audit` 但读取侧没反序列化——`get_run_detail` 不补该列、`list_run_details` 键清单漏项，汇总段恒为全零；补读取路径，`summarize_audits` 加防御式解析（JSON 字符串入参不再静默跳过）
