@@ -4,8 +4,18 @@
     <div ref="headerTitleRef" class="pane-title pane-title-with-actions">
       <div ref="headerMainRef" class="pane-title-main">
         <div class="pane-title-prefix-wrap">
-          <span v-if="title" class="pane-title-doc-name" :title="title">{{ title }}</span>
-          <span v-else class="pane-title-prefix">原文</span>
+          <slot
+            v-if="showTitlePrefix"
+            name="title-prefix"
+            :text="titlePrefixText"
+            :tone="resolvedTitlePrefixTone"
+          >
+            <span
+              class="pane-title-prefix"
+              :class="`pane-title-prefix--${resolvedTitlePrefixTone}`"
+            >{{ titlePrefixText }}</span>
+          </slot>
+          <span v-if="hasDisplayTitle" class="pane-title-doc-name" :title="title">{{ title }}</span>
         </div>
         <Tag v-if="node.status === 'failed'" color="error" class="parse-state-tag">
           解析失败
@@ -363,10 +373,10 @@ import * as pdfjsLib from 'pdfjs-dist'
 import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import OfficePreview from './OfficePreview.vue'
 import {
-  buildMatchSegments,
   insetWordRects,
   matchTextItemRects,
   pickSearchTargetHighlight,
+  resolveHoverTipSegments,
   textItemsInRect,
   type HighlightSegment,
   type PageTextItem,
@@ -399,9 +409,17 @@ interface LinkedHighlight {
   lineEnd: number | null
   type?: string
   linkedFormulaItemIds?: string[]
-  text?: string      // bbox 原文全文，优先展示
-  matchText?: string // 雷同段，用于加粗定位
-  excerpt?: string   // 兼容别名：matchText 未提供时当 matchText 用
+  /** 悬停提示展示的原文全文，优先于 `text` 与 bbox 文本提取。 */
+  hoverText?: string
+  /** 旧版全文展示字段，继续作为 `hoverText` 的回退值。 */
+  text?: string
+  /** 仅需强调的检索关键词；不会单独充当展示全文。 */
+  matchText?: string
+  /**
+   * @deprecated `excerpt` 曾是 `matchText` 的隐式别名，会把整段摘要误标为命中。
+   * 请改用 `hoverText` 展示全文、`matchText` 标记关键词；本字段不再参与悬停提示。
+   */
+  excerpt?: string
 }
 
 interface VirtualPageMeta {
@@ -431,6 +449,10 @@ const props = withDefaults(defineProps<{
   textContent: string
   searchText?: string
   title?: string
+  /** 标题栏前缀文案（如「原文」「译文」）；与 title 同时存在时依次显示徽标和文件名。 */
+  titlePrefix?: string
+  /** 标题栏前缀语义色调，默认 neutral；颜色由主题 token / 公开 CSS 变量控制。 */
+  titlePrefixTone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger'
   currentPdfPage: number
   pdfPageCount?: number
   pdfPageRange?: number[]
@@ -451,6 +473,8 @@ const props = withDefaults(defineProps<{
   sidePanelWidth?: number
   pdfAssetBaseUrl?: string
   highlightHoverText?: boolean
+  /** 悬停提示的命中强调方式：keyword（默认）仅强调显式 matchText；none 展示全文但不着色、不加粗。 */
+  highlightHoverEmphasis?: 'none' | 'keyword'
   highlightHoverFontSize?: number
   highlightHoverMaxWidth?: number
   highlightHoverMaxHeight?: number
@@ -462,6 +486,7 @@ const props = withDefaults(defineProps<{
   sidePanelWidth: 400,
   pdfAssetBaseUrl: `${import.meta.env.BASE_URL}`,
   highlightHoverText: true,
+  highlightHoverEmphasis: 'keyword',
   highlightHoverFontSize: 13,
   highlightHoverMaxWidth: 340,
   highlightHoverMaxHeight: 180,
@@ -497,14 +522,15 @@ async function extractTextInRect(page: number, hl: LinkedHighlight): Promise<str
 }
 
 async function resolveHoverSegments(item: LinkedHighlight): Promise<HighlightSegment[]> {
-  const matchText = (item.matchText ?? item.excerpt ?? '').trim()
-  if (item.text && item.text.trim()) {
-    return buildMatchSegments(item.text, matchText)
+  const emphasis = props.highlightHoverEmphasis
+  if (item.hoverText?.trim() || item.text?.trim()) {
+    return resolveHoverTipSegments(item, '', emphasis)
   }
-  if (!item.hasRect || item.width <= 0 || item.height <= 0) return []
+  if (!item.hasRect || item.width <= 0 || item.height <= 0) {
+    return resolveHoverTipSegments(item, '', emphasis)
+  }
   const extracted = await extractTextInRect(item.page, item)
-  if (extracted) return buildMatchSegments(extracted, matchText)
-  return matchText ? [{ text: matchText, hit: true }] : []
+  return resolveHoverTipSegments(item, extracted, emphasis)
 }
 
 async function onHighlightMouseEnter(item: LinkedHighlight, box: HTMLElement) {
@@ -567,6 +593,19 @@ const emit = defineEmits<{
 }>()
 
 const slots = useSlots()
+type TitlePrefixTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+const TITLE_PREFIX_TONES: readonly TitlePrefixTone[] = ['neutral', 'info', 'success', 'warning', 'danger']
+const hasDisplayTitle = computed(() => Boolean(props.title?.trim()))
+const resolvedTitlePrefixTone = computed<TitlePrefixTone>(() => {
+  const tone = props.titlePrefixTone
+  return tone && (TITLE_PREFIX_TONES as readonly string[]).includes(tone) ? tone : 'neutral'
+})
+const titlePrefixText = computed(() => {
+  const prefix = props.titlePrefix?.trim()
+  if (prefix) return prefix
+  return hasDisplayTitle.value ? '' : '原文'
+})
+const showTitlePrefix = computed(() => Boolean(slots['title-prefix']) || Boolean(titlePrefixText.value))
 const internalSidePanelOpen = ref(false)
 const sidePanelOpenValue = computed({
   get: () => props.sidePanelOpen ?? internalSidePanelOpen.value,
@@ -2264,6 +2303,57 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="less" scoped>
+/* 悬停提示与标题前缀的内部主题默认值；公开变量由组件使用处消费，避免在 shell 上写同名公开变量覆盖宿主配置。 */
+.dp-light-surface-tokens() {
+  --_dp-hover-tip-default-bg: #fff;
+  --_dp-hover-tip-default-color: #4f5d7a;
+  --_dp-hover-tip-default-border: #e8edf4;
+  --_dp-hover-tip-default-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  --_dp-hover-tip-match-default-color: #b42318;
+  --_dp-hover-tip-match-default-bg: rgba(255, 77, 79, 0.12);
+  --_dp-hover-tip-match-default-font-weight: 700;
+  --_dp-title-prefix-neutral-default-color: #475569;
+  --_dp-title-prefix-neutral-default-bg: #f1f5f9;
+  --_dp-title-prefix-neutral-default-border: #dbe3ee;
+  --_dp-title-prefix-info-default-color: #1d4ed8;
+  --_dp-title-prefix-info-default-bg: #eff6ff;
+  --_dp-title-prefix-info-default-border: #bfdbfe;
+  --_dp-title-prefix-success-default-color: #166534;
+  --_dp-title-prefix-success-default-bg: #f0fdf4;
+  --_dp-title-prefix-success-default-border: #bbf7d0;
+  --_dp-title-prefix-warning-default-color: #92400e;
+  --_dp-title-prefix-warning-default-bg: #fffbeb;
+  --_dp-title-prefix-warning-default-border: #fde68a;
+  --_dp-title-prefix-danger-default-color: #b42318;
+  --_dp-title-prefix-danger-default-bg: #fef2f2;
+  --_dp-title-prefix-danger-default-border: #fecaca;
+}
+
+.dp-dark-surface-tokens() {
+  --_dp-hover-tip-default-bg: #1f1f1f;
+  --_dp-hover-tip-default-color: #e5e7eb;
+  --_dp-hover-tip-default-border: #434343;
+  --_dp-hover-tip-default-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+  --_dp-hover-tip-match-default-color: #ffc59b;
+  --_dp-hover-tip-match-default-bg: rgba(255, 122, 69, 0.2);
+  --_dp-hover-tip-match-default-font-weight: 700;
+  --_dp-title-prefix-neutral-default-color: #cbd5e1;
+  --_dp-title-prefix-neutral-default-bg: #262f3d;
+  --_dp-title-prefix-neutral-default-border: #3b4658;
+  --_dp-title-prefix-info-default-color: #93c5fd;
+  --_dp-title-prefix-info-default-bg: #1b2d4a;
+  --_dp-title-prefix-info-default-border: #31527e;
+  --_dp-title-prefix-success-default-color: #86efac;
+  --_dp-title-prefix-success-default-bg: #18342c;
+  --_dp-title-prefix-success-default-border: #2d5b45;
+  --_dp-title-prefix-warning-default-color: #fcd34d;
+  --_dp-title-prefix-warning-default-bg: #3a3020;
+  --_dp-title-prefix-warning-default-border: #6b5425;
+  --_dp-title-prefix-danger-default-color: #fca5a5;
+  --_dp-title-prefix-danger-default-bg: #3b272b;
+  --_dp-title-prefix-danger-default-border: #6b3a3f;
+}
+
 .pdf-viewer-shell {
   position: relative;
   flex: 1;
@@ -2297,6 +2387,7 @@ onBeforeUnmount(() => {
   --dp-math-bg: var(--dp-math-bg-override, var(--dp-math-bg, #eef3ff));
   --dp-math-color: var(--dp-math-color-override, var(--dp-math-color, #1d3a8a));
   --dp-bg-tertiary: var(--dp-bg-tertiary-override, var(--dp-bg-tertiary, #eef1f5));
+  .dp-light-surface-tokens();
 }
 
 .pdf-viewer-shell.has-side-panel {
@@ -2387,6 +2478,7 @@ onBeforeUnmount(() => {
   gap: 6px;
   min-width: 0;
   flex: 0 1 auto;
+  overflow: hidden;
 }
 
 .pane-title-right {
@@ -2419,13 +2511,58 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .pane-title-prefix {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--dp-title-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border-width: 1px;
+  border-style: solid;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
   white-space: nowrap;
+  color: var(--_dp-title-prefix-active-color, var(--dp-title-prefix-color, var(--_dp-title-prefix-neutral-default-color)));
+  background-color: var(--_dp-title-prefix-active-bg, var(--dp-title-prefix-bg, var(--_dp-title-prefix-neutral-default-bg)));
+  border-color: var(--_dp-title-prefix-active-border, var(--dp-title-prefix-border, var(--_dp-title-prefix-neutral-default-border)));
+}
+
+.pane-title-prefix--neutral {
+  --_dp-title-prefix-active-color: var(--dp-title-prefix-neutral-color, var(--dp-title-prefix-color, var(--_dp-title-prefix-neutral-default-color)));
+  --_dp-title-prefix-active-bg: var(--dp-title-prefix-neutral-bg, var(--dp-title-prefix-bg, var(--_dp-title-prefix-neutral-default-bg)));
+  --_dp-title-prefix-active-border: var(--dp-title-prefix-neutral-border, var(--dp-title-prefix-border, var(--_dp-title-prefix-neutral-default-border)));
+}
+
+.pane-title-prefix--info {
+  --_dp-title-prefix-active-color: var(--dp-title-prefix-info-color, var(--dp-title-prefix-color, var(--_dp-title-prefix-info-default-color)));
+  --_dp-title-prefix-active-bg: var(--dp-title-prefix-info-bg, var(--dp-title-prefix-bg, var(--_dp-title-prefix-info-default-bg)));
+  --_dp-title-prefix-active-border: var(--dp-title-prefix-info-border, var(--dp-title-prefix-border, var(--_dp-title-prefix-info-default-border)));
+}
+
+.pane-title-prefix--success {
+  --_dp-title-prefix-active-color: var(--dp-title-prefix-success-color, var(--dp-title-prefix-color, var(--_dp-title-prefix-success-default-color)));
+  --_dp-title-prefix-active-bg: var(--dp-title-prefix-success-bg, var(--dp-title-prefix-bg, var(--_dp-title-prefix-success-default-bg)));
+  --_dp-title-prefix-active-border: var(--dp-title-prefix-success-border, var(--dp-title-prefix-border, var(--_dp-title-prefix-success-default-border)));
+}
+
+.pane-title-prefix--warning {
+  --_dp-title-prefix-active-color: var(--dp-title-prefix-warning-color, var(--dp-title-prefix-color, var(--_dp-title-prefix-warning-default-color)));
+  --_dp-title-prefix-active-bg: var(--dp-title-prefix-warning-bg, var(--dp-title-prefix-bg, var(--_dp-title-prefix-warning-default-bg)));
+  --_dp-title-prefix-active-border: var(--dp-title-prefix-warning-border, var(--dp-title-prefix-border, var(--_dp-title-prefix-warning-default-border)));
+}
+
+.pane-title-prefix--danger {
+  --_dp-title-prefix-active-color: var(--dp-title-prefix-danger-color, var(--dp-title-prefix-color, var(--_dp-title-prefix-danger-default-color)));
+  --_dp-title-prefix-active-bg: var(--dp-title-prefix-danger-bg, var(--dp-title-prefix-bg, var(--_dp-title-prefix-danger-default-bg)));
+  --_dp-title-prefix-active-border: var(--dp-title-prefix-danger-border, var(--dp-title-prefix-border, var(--_dp-title-prefix-danger-default-border)));
 }
 
 .pane-title-doc-name {
@@ -2436,6 +2573,8 @@ onBeforeUnmount(() => {
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 320px;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 /* --- 搜索面板 --- */
@@ -2772,31 +2911,31 @@ onBeforeUnmount(() => {
 
 .pdf-highlight-box {
   position: absolute;
-  border: 1px solid rgba(24, 144, 255, 0.42);
-  background: rgba(24, 144, 255, 0.08);
-  box-shadow: 0 0 0 1px rgba(24, 144, 255, 0.12);
+  border: 1px solid var(--dp-highlight-border, rgba(24, 144, 255, 0.42));
+  background: var(--dp-highlight-bg, rgba(24, 144, 255, 0.08));
+  box-shadow: var(--dp-highlight-shadow, 0 0 0 1px rgba(24, 144, 255, 0.12));
   border-radius: 4px;
   pointer-events: auto;
   transition: background 0.18s ease, border-color 0.18s ease;
 }
 
 .pdf-highlight-box.active {
-  border-color: rgba(250, 173, 20, 0.95);
-  background: rgba(250, 173, 20, 0.30);
+  border-color: var(--dp-highlight-active-border, rgba(250, 173, 20, 0.95));
+  background: var(--dp-highlight-active-bg, rgba(250, 173, 20, 0.30));
   z-index: 10;
 }
 
 /* hover 当前框：加深橙色 */
 .pdf-highlight-box.hover-primary {
-  border-color: rgba(212, 107, 8, 0.98);
-  background: rgba(212, 107, 8, 0.55);
+  border-color: var(--dp-highlight-hover-border, rgba(212, 107, 8, 0.98));
+  background: var(--dp-highlight-hover-bg, rgba(212, 107, 8, 0.55));
   z-index: 10;
 }
 
 /* hover 同节点其它 bbox：浅橙色联动 */
 .pdf-highlight-box.hover-linked {
-  border-color: rgba(250, 173, 20, 0.70);
-  background: rgba(250, 173, 20, 0.22);
+  border-color: var(--dp-highlight-hover-linked-border, rgba(250, 173, 20, 0.70));
+  background: var(--dp-highlight-hover-linked-bg, rgba(250, 173, 20, 0.22));
   z-index: 9;
 }
 
@@ -2865,15 +3004,15 @@ onBeforeUnmount(() => {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  color: var(--dp-title-strong, #4f5d7a);
-  background: #fff;
-  border: 1px solid var(--dp-pane-border, #e8edf4);
+  color: var(--dp-hover-tip-color, var(--_dp-hover-tip-default-color));
+  background: var(--dp-hover-tip-bg, var(--_dp-hover-tip-default-bg));
+  border: 1px solid var(--dp-hover-tip-border, var(--_dp-hover-tip-default-border));
   border-radius: 6px;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  box-shadow: var(--dp-hover-tip-shadow, var(--_dp-hover-tip-default-shadow));
   &__match {
-    color: #d4380d;
-    font-weight: 700;
-    background: rgba(255, 77, 79, 0.12);
+    color: var(--dp-hover-tip-match-color, var(--_dp-hover-tip-match-default-color));
+    font-weight: var(--dp-hover-tip-match-font-weight, var(--_dp-hover-tip-match-default-font-weight));
+    background: var(--dp-hover-tip-match-bg, var(--_dp-hover-tip-match-default-bg));
     border-radius: 2px;
   }
 }
@@ -2921,12 +3060,6 @@ onBeforeUnmount(() => {
 
 /* Dark mode：跟随系统 */
 @media (prefers-color-scheme: dark) {
-  .pdf-viewer-shell .pdf-hover-tip {
-    color: #d9d9d9;
-    background: #1f1f1f;
-    border-color: #434343;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-  }
   .pdf-viewer-shell {
     --dp-bg: var(--dp-bg-override, #101319);
     --dp-pane-bg: var(--dp-pane-bg-override, #171b24);
@@ -2948,6 +3081,7 @@ onBeforeUnmount(() => {
     --dp-math-bg: var(--dp-math-bg-override, rgba(59,130,246,0.18));
     --dp-math-color: var(--dp-math-color-override, rgba(219,234,254,0.95));
     --dp-bg-tertiary: var(--dp-bg-tertiary-override, #1a1f2e);
+    .dp-dark-surface-tokens();
   }
   .split-pane {
     --dp-bg: var(--dp-bg-override, #101319);
@@ -3005,12 +3139,6 @@ onBeforeUnmount(() => {
 }
 
 .pdf-viewer-shell.dark-mode {
-  .pdf-hover-tip {
-    color: #d9d9d9;
-    background: #1f1f1f;
-    border-color: #434343;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-  }
   --dp-bg: var(--dp-bg-override, #101319);
   --dp-pane-bg: var(--dp-pane-bg-override, #171b24);
   --dp-pane-border: var(--dp-pane-border-override, #2a3140);
@@ -3031,6 +3159,7 @@ onBeforeUnmount(() => {
   --dp-math-bg: var(--dp-math-bg-override, rgba(59,130,246,0.18));
   --dp-math-color: var(--dp-math-color-override, rgba(219,234,254,0.95));
   --dp-bg-tertiary: var(--dp-bg-tertiary-override, #1a1f2e);
+  .dp-dark-surface-tokens();
 }
 
 .pdf-viewer-shell.dark-mode .search-panel {
@@ -3082,5 +3211,6 @@ onBeforeUnmount(() => {
   --dp-math-bg: var(--dp-math-bg-override, #eef3ff);
   --dp-math-color: var(--dp-math-color-override, #1d3a8a);
   --dp-bg-tertiary: var(--dp-bg-tertiary-override, #eef1f5);
+  .dp-light-surface-tokens();
 }
 </style>

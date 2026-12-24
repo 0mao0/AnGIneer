@@ -137,6 +137,46 @@ export function buildMatchSegments(text: string, matchText: string): HighlightSe
   return splitMatchAt(source, start, end)
 }
 
+/** 悬停提示的关键词强调方式；`none` 仅展示全文，不标记命中片段。 */
+export type HoverEmphasis = 'none' | 'keyword'
+
+export interface HoverHighlightContent {
+  /** 悬停提示展示的原文全文（未传时依次回退到 `text` 与 PDF 文本提取）。 */
+  hoverText?: string
+  /** 旧版全文展示字段，继续作为 `hoverText` 的回退值。 */
+  text?: string
+  /** 仅需强调的检索关键词；不影响展示全文。 */
+  matchText?: string
+  /**
+   * @deprecated `excerpt` 曾是 `matchText` 的隐式别名，会把整段摘要误标为命中。
+   * 请改用 `hoverText` 展示全文、`matchText` 标记关键词；本字段不再参与悬停提示。
+   */
+  excerpt?: string
+}
+
+/**
+ * 生成悬停提示分段：展示文本与命中关键词分离，命中片段仅由显式 `matchText` 决定。
+ * 纯函数；`extractedText` 是调用方在缺少展示字段时从 bbox 提取的原文。
+ */
+export function resolveHoverTipSegments(
+  item: HoverHighlightContent,
+  extractedText = '',
+  emphasis: HoverEmphasis = 'keyword',
+): HighlightSegment[] {
+  const candidate = item.hoverText?.trim()
+    ? item.hoverText
+    : item.text?.trim()
+      ? item.text
+      : extractedText.trim()
+        ? extractedText
+        : ''
+  const keyword = (item.matchText || '').trim()
+  // matchText 只负责强调，不能反过来充当展示全文；三者都没有时没有可显示的内容。
+  if (!candidate) return []
+  if (emphasis !== 'keyword' || !keyword) return [{ text: candidate, hit: false }]
+  return buildMatchSegments(candidate, keyword)
+}
+
 function splitMatchAt(text: string, start: number, end: number): HighlightSegment[] {
   const parts: HighlightSegment[] = []
   if (start > 0) parts.push({ text: text.slice(0, start), hit: false })

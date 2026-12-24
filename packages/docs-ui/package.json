@@ -23,7 +23,7 @@
     }
   },
   "scripts": {
-    "test": "pnpm dlx tsx --test test/citationTarget.test.ts test/display-roots.test.mjs test/highlightGroup.test.ts test/pageRange.test.ts test/pdfHoverText.test.ts test/pdfSearchTarget.test.ts",
+    "test": "pnpm dlx tsx --test test/citationTarget.test.ts test/display-roots.test.mjs test/highlightGroup.test.ts test/pageRange.test.ts test/pdfHoverText.test.ts test/pdfSearchTarget.test.ts test/pdfViewerChrome.test.mjs",
     "typecheck": "vue-tsc --noEmit"
   },
   "peerDependencies": {

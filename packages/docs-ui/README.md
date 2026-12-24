@@ -29,12 +29,12 @@ import '@angineer/docs-ui/style' // 可选：.docs-component 基础排版（组�
 
 ## 主题定制
 
-组件颜色经 CSS 变量解析且使用处自带 fallback：查看器私有 `--dp-*` → 包级 `--docs-*` → 内置默认值的三层链（PDF_Viewer 另有 `--dp-*-override` 层供单实例覆盖）；同时引用宿主语义变量（`--text-secondary`、`--primary-color` 等）跟随 dark/light 主题，宿主在 `:root` / `[data-theme="dark"]` 定义同名变量即可。
+组件颜色经 CSS 变量解析且使用处自带 fallback：查看器私有 `--dp-*` → 包级 `--docs-*` → 内置默认值的三层链（PDF_Viewer 另有 `--dp-*-override` 层供单实例覆盖）；同时引用宿主语义变量（`--text-secondary`、`--primary-color` 等）跟随 dark/light 主题，宿主在 `:root` / `[data-theme="dark"]` 定义同名变量即可。标题前缀、悬停提示与高亮框的公开主题变量见 [§19](#19-pdf_viewer-标题前缀与悬停主题定制v035)。
 
 ## 测试
 
 ```bash
-pnpm --filter @angineer/docs-ui test        # 31 个用例（tsx + node:test，含 Vite ssr 集成用例）
+pnpm --filter @angineer/docs-ui test        # 48 个用例（tsx + node:test，含 Vite ssr 集成用例）
 pnpm --filter @angineer/docs-ui typecheck   # vue-tsc
 ```
 
@@ -566,29 +566,31 @@ graph LR
 3. 同类能力只保留一个实现位置（函数/映射/类型）。
 4. A 层不新增对 D 层的直接依赖。
 
-## 16. PDF 高亮悬停显示原文（v0.1.2）
+## 16. PDF 高亮悬停显示原文（v0.1.2，v0.3.5 起区分全文与命中词）
 
 `PDF_Viewer` 内置"证据高亮框悬停显示原文"浮框：悬停 `.pdf-highlight-box` 时展示该
-bbox 区域原文，命中段加粗。取字复用组件内部按页缓存的 pdfjs `getTextContent()`，
+bbox 区域原文，显式传入的检索关键词命中段强调显示。取字复用组件内部按页缓存的 pdfjs `getTextContent()`，
 不二次加载 PDF；仅高亮锚点触发，普通文本区域 hover 无浮框。
 
-新增 props（均向后兼容，默认开启）：
+props（均向后兼容，悬浮提示默认开启，关键词强调默认沿用旧行为）：
 
 | prop | 类型 | 默认 | 说明 |
 | :--- | :--- | :--- | :--- |
 | `highlightHoverText` | `boolean` | `true` | 是否启用高亮悬停原文 |
+| `highlightHoverEmphasis` | `'keyword' \| 'none'` | `'keyword'` | `keyword` 只强调显式 `matchText` 的命中片段；`none` 只展示全文，不换命中色、不加粗 |
 | `highlightHoverFontSize` | `number` | `13` | 浮框字号 |
 | `highlightHoverMaxWidth` | `number` | `340` | 浮框最大宽度（超出滚动） |
 | `highlightHoverMaxHeight` | `number` | `180` | 浮框最大高度（超出滚动） |
 
-`highlights` 条目新增可选字段：
+`highlights` 条目的展示文本与关键词分开配置：
 
-- `text?`: bbox 原文全文，优先展示（未提供时按 bbox 内部提取）；
-- `matchText?`: 雷同段，浮框内加粗高亮（未提供时尝试全文定位，或不做加粗）；
-- `excerpt?`: 兼容别名，`matchText` 未提供时当 `matchText` 用。
+- `hoverText?`: 悬停时展示的原文全文，优先级最高；
+- `text?`: 旧版全文展示字段，继续作为 `hoverText` 的回退值；两者都未提供时按 bbox 提取原文；
+- `matchText?`: 仅需强调的检索关键词，只在展示文本内标记命中片段；不会单独充当展示全文；
+- `excerpt?`: **已废弃**，仅为类型兼容保留，不再作为 `matchText` 的别名、不参与命中强调，也不作为展示文本。旧调用请迁移：展示全文改用 `hoverText`，需要强调的词改用 `matchText`；不需要任何强调时设 `highlightHoverEmphasis="none"`。
 
 浮框行为：`pointer-events: none` 不拦截交互；靠近边缘自动翻转防溢出；翻页、缩放、
-搜索、定位时自动隐藏；亮色/暗色主题均适配。
+搜索、定位时自动隐藏；提示框、正文与命中色的默认值自动适配亮色/暗色主题。公开 CSS 变量见 §19。
 
 ## 17. PDF 子集渲染与加载事件（v0.1.3）
 
@@ -606,3 +608,57 @@ bbox 区域原文，命中段加粗。取字复用组件内部按页缓存的 pd
 失败时，自动降级为全量数组缓冲加载，并且同会话内记住该源，后续直接走全量加载，
 不再重复失败的流式尝试（`Loading aborted` 属预期竞态，不再输出警告日志）。
 文档切换/卸载的调试日志同步移除。
+
+## 19. PDF_Viewer 标题前缀与悬停主题定制（v0.3.5）
+
+### 19.1 标题前缀与文件名
+
+| prop | 类型 | 默认 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `titlePrefix` | `string` | 无 | 标题徽标文案，如 `原文`、`译文`；与 `title` 同时存在时同一行依次显示徽标与文件名 |
+| `titlePrefixTone` | `'neutral' \| 'info' \| 'success' \| 'warning' \| 'danger'` | `'neutral'` | 语义色调；未知值运行时回退 `neutral` |
+
+默认行为不变：只传 `title` 时仅显示文件名，不生成徽标；不传 `title` 且不传 `titlePrefix` 时展示内置「原文」徽标。翻译页左右两侧可以各自配置：
+
+```vue
+<PDF_Viewer title-prefix="原文" title-prefix-tone="info" :title="sourceFileName" ... />
+<PDF_Viewer title-prefix="译文" title-prefix-tone="success" :title="translatedFileName" ... />
+```
+
+也可以用作用域插槽 `#title-prefix="{ text, tone }"` 完全自绘徽标（仍由 `title` 显示文件名）。插槽只替换徽标本身；`:text` 为去除首尾空白后的 `titlePrefix`，`:tone` 为归一化后的色调。未传 `titlePrefix` 时，有 `title` 则 `text` 为 `''`，无 `title` 则仍回退为内置「原文」。徽标不参与收缩，文件名可收缩并按省略号截断；右侧翻页、缩放等工具栏保持自身宽度，不会被长文件名遮挡。窄窗口下仍沿用原有工具栏分级收缩逻辑。
+
+### 19.2 公开 CSS 变量
+
+宿主在 `:root`、组件实例或 `.pdf-viewer-shell` 上定义以下变量即可统一品牌样式，无需覆盖内部类名。默认值随系统 `prefers-color-scheme` 及组件 `theme`（`light` / `dark` / `auto`）自动切换，不要求宿主预置这些变量；覆盖后由宿主为该变量提供对应主题的可读颜色。`--_dp-*` 开头的内部主题默认值不是公开 API。
+
+| 范围 | 公开变量（均以 `--dp-` 开头） | 用途 |
+| :--- | :--- | :--- |
+| 标题徽标 | `--dp-title-prefix-color`、`--dp-title-prefix-bg`、`--dp-title-prefix-border` | 所有色调的通用回退 |
+| 标题徽标（按色调） | `--dp-title-prefix-{neutral\|info\|success\|warning\|danger}-{color\|bg\|border}` | 某一色调专用的文字、背景、边框；优先于通用值 |
+| 悬停提示框 | `--dp-hover-tip-color`、`--dp-hover-tip-bg`、`--dp-hover-tip-border`、`--dp-hover-tip-shadow` | 正文文字、底色、边框、阴影 |
+| 悬停命中词 | `--dp-hover-tip-match-color`、`--dp-hover-tip-match-bg`、`--dp-hover-tip-match-font-weight` | 仅 `matchText` 命中片段；前两项分别控制文字与底色，字重默认 700 |
+| 高亮框 | `--dp-highlight-border`、`--dp-highlight-bg`、`--dp-highlight-shadow` | 普通引用框 |
+| 高亮框 active / hover | `--dp-highlight-active-border`、`--dp-highlight-active-bg`、`--dp-highlight-hover-border`、`--dp-highlight-hover-bg`、`--dp-highlight-hover-linked-border`、`--dp-highlight-hover-linked-bg` | 激活框、当前悬停框、同节点联动框 |
+
+例如把命中词改成适配两套主题的蓝青色，并调整徽标品牌色：
+
+```css
+.my-reader {
+  --dp-highlight-hover-border: rgba(14, 165, 233, 0.98);
+  --dp-highlight-hover-bg: rgba(14, 165, 233, 0.28);
+  --dp-highlight-active-border: rgba(14, 165, 233, 0.85);
+  --dp-highlight-active-bg: rgba(14, 165, 233, 0.18);
+  --dp-title-prefix-info-color: #075985;
+  --dp-title-prefix-info-bg: #e0f2fe;
+  --dp-title-prefix-info-border: #7dd3fc;
+}
+.my-reader.dark-mode {
+  --dp-hover-tip-match-color: #7dd3fc;
+  --dp-hover-tip-match-bg: rgba(56, 189, 248, 0.18);
+  --dp-title-prefix-info-color: #bae6fd;
+  --dp-title-prefix-info-bg: #0c4a6e;
+  --dp-title-prefix-info-border: #0369a1;
+}
+```
+
+内置亮色 / 暗色默认值（含 `--dp-title-prefix-{tone}-*` 五套语义色）经测试覆盖：提示框正文、命中文字与徽标文字对小字号对比度均不低于 4.5:1；暗色下不再使用固定的 `#d4380d` 命中色，而是随主题切换的浅暖色。
