@@ -95,7 +95,13 @@
                       {{ row.summaryText }}
                     </span>
                   </div>
-                  <div v-if="row.inlineMediaHtml" class="tree-inline-media" v-html="row.inlineMediaHtml" />
+                  <div
+                    v-if="row.inlineMediaHtml"
+                    class="tree-inline-media"
+                    v-html="row.inlineMediaHtml"
+                    @click="onInlineMediaActivate"
+                    @keydown="onInlineMediaKeydown"
+                  />
                 </div>
                 <a-button
                   v-if="row.hasNode && !readonly"
@@ -192,7 +198,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   RightOutlined,
   DownOutlined,
@@ -220,6 +226,7 @@ import {
   shouldSuppressNodePlainText
 } from '../../../utils/knowledge'
 import { effectiveField } from '../../../utils/common'
+import { decorateCanonicalTableCells, syncActiveTableCellClass } from '../../../utils/tableCells'
 
 interface FlatRow {
   id: string
@@ -239,6 +246,7 @@ interface Props {
   roots: DisplayRoot[]
   expandedNodeIds: Set<string>
   activeNodeId: string | null
+  activeCellId?: string | null
   selectedNodeIds?: Set<string>
   sourceFilePath?: string
   showFurniture?: boolean
@@ -659,6 +667,136 @@ const onRowClick = (rowId: string) => {
   emit('select', rowId)
 }
 
+const onInlineMediaActivate = (event: MouseEvent) => {
+  const target = event.target instanceof Element
+    ? event.target.closest<HTMLElement>('[data-table-cell-id]')
+    : null
+  if (!target || !(event.currentTarget as HTMLElement | null)?.contains(target)) return
+  const cellId = target.dataset.tableCellId
+  if (!cellId) return
+  event.preventDefault()
+  event.stopPropagation()
+  emit('select', cellId)
+}
+
+const onInlineMediaKeydown = (event: KeyboardEvent) => {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  onInlineMediaActivate(event as unknown as MouseEvent)
+}
+
+const findMountedCell = (cellId: string): HTMLElement | null => {
+  const root = treeContainerRef.value
+  if (!root) return null
+  return Array.from(root.querySelectorAll<HTMLElement>('[data-table-cell-id]'))
+    .find(cell => cell.dataset.tableCellId === cellId) || null
+}
+
+const redecorateTableCells = () => {
+  if (!treeContainerRef.value) return
+  decorateCanonicalTableCells(treeContainerRef.value, props.nodeMap, props.activeCellId)
+}
+
+const isCellVisibleIn = (scroller: HTMLElement, target: HTMLElement): boolean => {
+  const scrollerRect = scroller.getBoundingClientRect()
+  const targetRect = target.getBoundingClientRect()
+  if (targetRect.height > scroller.clientHeight - 16) {
+    return targetRect.top >= scrollerRect.top + 8 && targetRect.top <= scrollerRect.bottom - 24
+  }
+  return targetRect.top >= scrollerRect.top + 8 && targetRect.bottom <= scrollerRect.bottom - 8
+}
+
+const centerCellInScroller = (scroller: HTMLElement, target: HTMLElement) => {
+  const scrollerRect = scroller.getBoundingClientRect()
+  const targetRect = target.getBoundingClientRect()
+  const centeredOffset = Math.max(8, (scroller.clientHeight - targetRect.height) / 2)
+  const delta = targetRect.top - scrollerRect.top - centeredOffset
+  scroller.scrollTop = Math.max(0, scroller.scrollTop + delta)
+}
+
+let pendingCellScrollId: string | null = null
+let cellScrollRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearCellScrollRetry = () => {
+  if (cellScrollRetryTimer) {
+    clearTimeout(cellScrollRetryTimer)
+    cellScrollRetryTimer = null
+  }
+}
+
+const tryScrollToActiveCell = (attempt = 0) => {
+  const cellId = pendingCellScrollId
+  const root = treeContainerRef.value
+  if (!cellId || pendingCellScrollId !== props.activeCellId || !root) return
+  const target = findMountedCell(cellId)
+  if (!target) {
+    // 目标行可能还在虚拟列表之外；先按普通节点的路径把它带入挂载范围。
+    scrollActiveNodeIntoView()
+    if (attempt < 8) {
+      clearCellScrollRetry()
+      cellScrollRetryTimer = setTimeout(() => tryScrollToActiveCell(attempt + 1), 40)
+    }
+    return
+  }
+  const inlineScroller = target.closest<HTMLElement>('.tree-inline-media')
+  if (inlineScroller && inlineScroller !== root
+    && inlineScroller.scrollHeight > inlineScroller.clientHeight + 1
+    && !isCellVisibleIn(inlineScroller, target)) {
+    centerCellInScroller(inlineScroller, target)
+  }
+  if (!isCellVisibleIn(root, target)) {
+    centerCellInScroller(root, target)
+  }
+  const innerVisible = !inlineScroller
+    || inlineScroller === root
+    || inlineScroller.scrollHeight <= inlineScroller.clientHeight + 1
+    || isCellVisibleIn(inlineScroller, target)
+  if (innerVisible && isCellVisibleIn(root, target)) {
+    pendingCellScrollId = null
+    clearCellScrollRetry()
+    return
+  }
+  if (attempt < 8) {
+    clearCellScrollRetry()
+    cellScrollRetryTimer = setTimeout(() => tryScrollToActiveCell(attempt + 1), 40)
+  }
+}
+
+watch(() => props.activeCellId, (cellId) => {
+  pendingCellScrollId = cellId || null
+  clearCellScrollRetry()
+  if (treeContainerRef.value) syncActiveTableCellClass(treeContainerRef.value, cellId)
+  nextTick(() => {
+    redecorateTableCells()
+    if (!cellId) return
+    scrollActiveNodeIntoView()
+    tryScrollToActiveCell()
+  })
+})
+
+watch(rowViews, () => {
+  nextTick(() => {
+    redecorateTableCells()
+    if (pendingCellScrollId && pendingCellScrollId === props.activeCellId) {
+      tryScrollToActiveCell()
+    }
+  })
+})
+
+onMounted(() => {
+  nextTick(() => {
+    redecorateTableCells()
+    if (props.activeCellId) {
+      pendingCellScrollId = props.activeCellId
+      tryScrollToActiveCell()
+    }
+  })
+})
+
+onBeforeUnmount(() => {
+  pendingCellScrollId = null
+  clearCellScrollRetry()
+})
+
 const onEdit = (id: string) => {
   emit('edit', id)
 }
@@ -1031,6 +1169,12 @@ watch(() => props.activeNodeId, () => {
   background: var(--dp-inline-media-bg, #f8fafc);
 }
 
+.doc-blocks-tree.dark .tree-inline-media {
+  border-color: var(--dp-inline-media-border, #2a3140);
+  background: var(--dp-inline-media-bg, #171b24);
+  color: var(--dp-inline-media-text, rgba(255, 255, 255, 0.82));
+}
+
 .tree-inline-media::-webkit-scrollbar {
   width: 10px;
 }
@@ -1063,6 +1207,42 @@ watch(() => props.activeNodeId, () => {
   border: 1px solid rgba(148, 163, 184, 0.7) !important;
   padding: 6px 8px;
   background: transparent !important;
+}
+
+.tree-inline-media :deep(.doc-table-cell.is-positionable) {
+  cursor: pointer;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.tree-inline-media :deep(.doc-table-cell.is-positionable:hover) {
+  background: var(--dp-inline-cell-hover-bg, rgba(22, 119, 255, 0.08)) !important;
+  box-shadow: inset 0 0 0 1px var(--dp-inline-cell-hover-border, rgba(22, 119, 255, 0.32));
+}
+
+.tree-inline-media :deep(.doc-table-cell.is-positionable.is-active) {
+  position: relative;
+  z-index: 1;
+  background: var(--dp-inline-cell-active-bg, rgba(250, 173, 20, 0.30)) !important;
+  box-shadow: inset 0 0 0 2px var(--dp-inline-cell-active-border, #faad14);
+}
+
+.tree-inline-media :deep(.doc-table-cell.is-positionable:focus-visible) {
+  outline: 2px solid var(--dp-inline-cell-focus, #1677ff);
+  outline-offset: -2px;
+}
+
+.doc-blocks-tree.dark .tree-inline-media :deep(.doc-table-cell.is-positionable:hover) {
+  background: var(--dp-inline-cell-hover-bg, rgba(124, 156, 245, 0.18)) !important;
+  box-shadow: inset 0 0 0 1px var(--dp-inline-cell-hover-border, rgba(124, 156, 245, 0.5));
+}
+
+.doc-blocks-tree.dark .tree-inline-media :deep(.doc-table-cell.is-positionable.is-active) {
+  background: var(--dp-inline-cell-active-bg, rgba(250, 173, 20, 0.30)) !important;
+  box-shadow: inset 0 0 0 2px var(--dp-inline-cell-active-border, #faad14);
+}
+
+.doc-blocks-tree.dark .tree-inline-media :deep(.doc-table-cell.is-positionable:focus-visible) {
+  outline-color: var(--dp-inline-cell-focus, #7c9cf5);
 }
 
 .tree-inline-media :deep(.media-formula) {

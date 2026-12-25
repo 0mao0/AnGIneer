@@ -408,7 +408,15 @@ interface LinkedHighlight {
   lineStart: number | null
   lineEnd: number | null
   type?: string
+  contdTargetId?: string | null
+  tableMergeId?: string | null
   linkedFormulaItemIds?: string[]
+  /** 规范表单元格高亮的父节点 ID；普通引用高亮没有该字段。 */
+  parentNodeId?: string
+  /** 该高亮在父节点 `table_cells[]` 中的稳定下标。 */
+  cellIndex?: number
+  /** 规范表单元格的展示文案。 */
+  cellText?: string
   /** 悬停提示展示的原文全文，优先于 `text` 与 bbox 文本提取。 */
   hoverText?: string
   /** 旧版全文展示字段，继续作为 `hoverText` 的回退值。 */
@@ -1032,6 +1040,7 @@ function usePdfVirtualScroll(
   let pdfUserScrollTimeout: number | null = null
   let pendingPdfSyncPercent: number | null = null
   let pdfSyncRafId: number | null = null
+  let highlightScrollIntent = 0
   let _lastEmitTime = 0
   let _layoutDirty = true
   let _cachedLayout: { topByPage: number[]; totalHeight: number } | null = null
@@ -1201,6 +1210,7 @@ function usePdfVirtualScroll(
 
   function scrollToPdfPage(targetPage: number, behavior: ScrollBehavior = 'auto') {
     if (!props.isPdf || !pdfScrollRef.value) return
+    highlightScrollIntent += 1
     const page = clampPage(targetPage)
     const targetTop = Math.max(0, (pageLayout.value.topByPage[page] || 0) - 8)
     activePdfPage.value = page
@@ -1256,11 +1266,46 @@ function usePdfVirtualScroll(
       ? bboxTop - Math.max(0, (viewportHeight - bboxHeight) / 2)
       : Math.max(0, bboxTop - viewportHeight * 0.25)
     const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
+    const intent = ++highlightScrollIntent
     applyingExternalPdfScroll.value = true
     activePdfPage.value = page
     scheduleRenderedPageRangeUpdate()
     container.scrollTo({ top: Math.max(0, Math.min(targetTop, maxTop)), behavior: 'auto' })
     requestAnimationFrame(() => { applyingExternalPdfScroll.value = false })
+    // 居中定位可能发生在“适应窗口”比例/页高收敛之前；等一帧后再校正会拿到旧几何。
+    // 在短窗口内跟随新布局重算目标，直到稳定或用户自己移动滚动位置。
+    if (align === 'center') {
+      let appliedTop = container.scrollTop
+      let stableFrames = 0
+      let framesLeft = 45
+      const realign = () => {
+        if (intent !== highlightScrollIntent) return
+        // 用户或其它滚动入口已经移动视口：不把视口抢回来。
+        if (Math.abs(container.scrollTop - appliedTop) > 1) return
+        const layoutNow = pageLayout.value
+        const pageTopNow = layoutNow.topByPage[page] || 0
+        const pageHeightNow = pageHeightOf(page)
+        const bboxTopNow = pageTopNow + topRatio * pageHeightNow
+        const bboxBottomNow = pageTopNow + Math.min(1, topRatio + heightRatio) * pageHeightNow
+        const bboxHeightNow = Math.max(0, bboxBottomNow - bboxTopNow)
+        const targetTopNow = Math.max(0, Math.min(
+          Math.max(0, container.scrollHeight - container.clientHeight),
+          bboxTopNow - Math.max(0, (viewportHeight - bboxHeightNow) / 2),
+        ))
+        if (Math.abs(targetTopNow - container.scrollTop) > 1) {
+          applyingExternalPdfScroll.value = true
+          container.scrollTo({ top: targetTopNow, left: 0, behavior: 'auto' })
+          appliedTop = container.scrollTop
+          stableFrames = 0
+          requestAnimationFrame(() => { applyingExternalPdfScroll.value = false })
+        } else {
+          stableFrames += 1
+        }
+        framesLeft -= 1
+        if (framesLeft > 0 && stableFrames < 4) requestAnimationFrame(realign)
+      }
+      requestAnimationFrame(realign)
+    }
   }
 
   /** 目标页渲染并测量完成后再回调（最多约 3s 兜底）。 */
@@ -2112,6 +2157,7 @@ const getHighlightTypeLabel = (type?: string) => {
     image: '图片', 'image-caption': '图片题注', 'image-footnote': '图片脚注',
     table: '表格', 'table-caption': '表题', 'table-footnote': '表注',
     'table-header': '表头', 'equation-number': '公式编号',
+    'table-cell': '单元格',
     title: '标题', paragraph: '正文', list: '列表',
     equation_interline: '公式', text: '文本'
   }

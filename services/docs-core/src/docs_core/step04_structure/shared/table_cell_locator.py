@@ -1,0 +1,934 @@
+"""把规范表格的逻辑单元格定位回 PDF 页面坐标。
+
+设计约束（2026-12-25 返工后）：
+
+- 规范 ``table_html`` 是文字、行列表结构和页面展示的唯一真相源，本模块只补
+  ``table_cells`` 的 ``bbox``，不重排表格、不返回 OCR HTML；
+- 有文本层的页面优先用 PyMuPDF 的真实 PDF 表格几何，文本逐格对齐，不靠均匀
+  切分猜坐标；
+- 图片型页面可选用 PaddleOCR 的行级文本框做受约束的对齐。OCR 只给几何，文字
+  仍取自规范单元格；只有整条识别线的词元全部属于唯一一个规范单元格时才采用
+  其真实行盒（或多行行盒的并集）。跨格合并线、重复文本等无法唯一确认的情形
+  保持 ``bbox=None``，绝不按字数切分线框或估算填充。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import math
+import os
+import re
+import unicodedata
+import urllib.error
+import urllib.request
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import fitz
+
+from docs_core.step04_structure.shared.table_cells import (
+    TABLE_CELLS_CONFIDENCE_LOW,
+    TABLE_CELLS_LAYOUT_UNUSABLE,
+    TABLE_CELLS_SOURCE_UNPOSITIONED,
+    enrich_graph_nodes_table_cells,
+    parse_table_grid,
+)
+
+logger = logging.getLogger(__name__)
+
+TABLE_CELLS_SOURCE_PDF = "pdf"
+TABLE_CELLS_SOURCE_OCR = "ocr"
+
+# 只有规范单元格的全部词元都被唯一归属的 OCR 行覆盖，才用这些真实行盒的并集。
+# 覆盖不全时框只圈住半格文字（甚至只是碰巧唯一的短词），宁可留空也不交付
+# 一个看似精确、实际不完整的单元格定位。
+_OCR_LINE_MIN_COVERAGE = 1.0
+
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"", "0", "false", "no", "off"}
+
+
+def _tokens(value: Any) -> List[str]:
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.findall(r"[a-z0-9]+", text)
+
+
+def _compact(value: Any) -> str:
+    """用于 OCR 文本等值核对的去空白/标点形式；仅查归属，不改展示内容。"""
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return re.sub(r"[^a-z0-9]+", "", text)
+
+
+def _similarity(left: Sequence[str], right: Sequence[str]) -> float:
+    if not left or not right:
+        return 0.0
+    common = Counter(left) & Counter(right)
+    return 2.0 * sum(common.values()) / (len(left) + len(right))
+
+
+def _union(boxes: Sequence[Sequence[float]]) -> List[float]:
+    return [
+        min(box[0] for box in boxes),
+        min(box[1] for box in boxes),
+        max(box[2] for box in boxes),
+        max(box[3] for box in boxes),
+    ]
+
+
+def _is_box(value: Any) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) >= 4
+        and all(isinstance(v, (int, float)) and math.isfinite(float(v)) for v in value[:4])
+        and float(value[2]) > float(value[0])
+        and float(value[3]) > float(value[1])
+    )
+
+
+# ---------------------------------------------------------------------------
+# 有文本层：PyMuPDF 真实表格线 / 单元格几何
+# ---------------------------------------------------------------------------
+
+
+def _pdf_table_rows(table: Any) -> List[Dict[str, Any]]:
+    """把 fitz Table 的行列结构归一化为 [[x0,y0,x1,y1], ...] 行列表。"""
+    page = table.page
+    width, height = float(page.rect.width), float(page.rect.height)
+    if width <= 0 or height <= 0:
+        return []
+    try:
+        extracted = table.extract()
+    except Exception:
+        return []
+    rows: List[Dict[str, Any]] = []
+    for row_index, row in enumerate(getattr(table, "rows", []) or []):
+        cells: List[Dict[str, Any]] = []
+        values = extracted[row_index] if row_index < len(extracted) else []
+        for column_index, box in enumerate(getattr(row, "cells", []) or []):
+            if box is None or len(box) < 4:
+                continue
+            text = str(values[column_index] or "") if column_index < len(values) else ""
+            normalized = [
+                max(0.0, min(1.0, float(box[0]) / width)),
+                max(0.0, min(1.0, float(box[1]) / height)),
+                max(0.0, min(1.0, float(box[2]) / width)),
+                max(0.0, min(1.0, float(box[3]) / height)),
+            ]
+            if not _is_box(normalized):
+                continue
+            cells.append({"box": normalized, "text": text.strip(), "tokens": _tokens(text)})
+        rows.append({
+            "cells": cells,
+            "tokens": [token for cell in cells for token in cell["tokens"]],
+        })
+    return rows
+
+
+def _box_intersection(left: Sequence[float], right: Sequence[float]) -> float:
+    width = min(left[2], right[2]) - max(left[0], right[0])
+    height = min(left[3], right[3]) - max(left[1], right[1])
+    return max(0.0, width) * max(0.0, height)
+
+
+def _select_pdf_table(page: Any, node_bbox: Sequence[float]) -> Optional[Any]:
+    """按面积覆盖选择与规范表节点对应的 fitz 表，不把相邻表错配进来。"""
+    try:
+        tables = list(page.find_tables().tables)
+    except Exception:
+        return None
+    width, height = float(page.rect.width), float(page.rect.height)
+    if not tables or width <= 0 or height <= 0:
+        return None
+    target_area = max(
+        1e-9,
+        (max(0.0, min(1.0, node_bbox[2]) - max(0.0, node_bbox[0])))
+        * (max(0.0, min(1.0, node_bbox[3]) - max(0.0, node_bbox[1]))),
+    )
+    best: Optional[Any] = None
+    best_score = 0.0
+    for table in tables:
+        raw_box = getattr(table, "bbox", None)
+        if not raw_box or len(raw_box) < 4:
+            continue
+        normalized = [
+            float(raw_box[0]) / width,
+            float(raw_box[1]) / height,
+            float(raw_box[2]) / width,
+            float(raw_box[3]) / height,
+        ]
+        intersection = _box_intersection(node_bbox, normalized)
+        if intersection <= 0:
+            continue
+        table_area = max(1e-9, (normalized[2] - normalized[0]) * (normalized[3] - normalized[1]))
+        score = intersection / min(target_area, table_area)
+        if score > best_score:
+            best_score, best = score, table
+    return best if best_score >= 0.25 else None
+
+
+def _align_rows(
+    canonical_rows: Sequence[Dict[str, Any]],
+    pdf_rows: Sequence[Dict[str, Any]],
+    *,
+    max_merge: int = 8,
+    threshold: float = 0.52,
+    merge_penalty: float = 0.035,
+) -> Tuple[Dict[int, Tuple[int, int, float]], float]:
+    """单调 DP：允许规范表多出幽灵行，也允许一条语义行被 PDF 拆成多行。"""
+    n, m = len(canonical_rows), len(pdf_rows)
+    negative = -1e9
+    dp = [[negative] * (m + 1) for _ in range(n + 1)]
+    back: List[List[Any]] = [[None] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            value = dp[i][j]
+            if value <= negative / 2:
+                continue
+            if i < n and value > dp[i + 1][j]:
+                dp[i + 1][j] = value
+                back[i + 1][j] = ("skip_c", i, j, 0, 0.0)
+            if j < m and value > dp[i][j + 1]:
+                dp[i][j + 1] = value
+                back[i][j + 1] = ("skip_p", i, j, 0, 0.0)
+            if i >= n or not canonical_rows[i]["tokens"]:
+                continue
+            physical_tokens: List[str] = []
+            for k in range(1, min(max_merge, m - j) + 1):
+                physical_tokens += pdf_rows[j + k - 1]["tokens"]
+                score = _similarity(canonical_rows[i]["tokens"], physical_tokens)
+                if score < threshold:
+                    continue
+                gain = score - merge_penalty * (k - 1)
+                if value + gain > dp[i + 1][j + k]:
+                    dp[i + 1][j + k] = value + gain
+                    back[i + 1][j + k] = ("match", i, j, k, score)
+    i, j = n, m
+    matches: Dict[int, Tuple[int, int, float]] = {}
+    while i or j:
+        step = back[i][j]
+        if step is None:
+            break
+        kind, previous_i, previous_j, take, score = step
+        if kind == "match":
+            matches[previous_i] = (previous_j, take, float(score))
+        i, j = previous_i, previous_j
+    return matches, float(dp[n][m])
+
+
+def _align_cells(
+    canonical_cells: Sequence[Dict[str, Any]],
+    pdf_cells: Sequence[Dict[str, Any]],
+    *,
+    threshold: float = 0.48,
+    merge_penalty: float = 0.025,
+    max_merge: int = 8,
+) -> Tuple[Dict[int, List[int]], Dict[int, float]]:
+    """同一规范行内的非空单元格单调对齐，允许 fitz 把一格文字拆成多格。"""
+    n, m = len(canonical_cells), len(pdf_cells)
+    negative = -1e9
+    dp = [[negative] * (m + 1) for _ in range(n + 1)]
+    back: List[List[Any]] = [[None] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            value = dp[i][j]
+            if value <= negative / 2:
+                continue
+            if i < n and value > dp[i + 1][j]:
+                dp[i + 1][j] = value
+                back[i + 1][j] = ("skip_c", i, j, 0, 0.0)
+            if j < m and value > dp[i][j + 1]:
+                dp[i][j + 1] = value
+                back[i][j + 1] = ("skip_p", i, j, 0, 0.0)
+            if i >= n:
+                continue
+            physical_tokens: List[str] = []
+            for k in range(1, min(max_merge, m - j) + 1):
+                physical_tokens += pdf_cells[j + k - 1]["tokens"]
+                score = _similarity(canonical_cells[i]["tokens"], physical_tokens)
+                if score < threshold:
+                    continue
+                gain = score - merge_penalty * (k - 1)
+                if value + gain > dp[i + 1][j + k]:
+                    dp[i + 1][j + k] = value + gain
+                    back[i + 1][j + k] = ("match", i, j, k, score)
+    i, j = n, m
+    mapping: Dict[int, List[int]] = {}
+    scores: Dict[int, float] = {}
+    while i or j:
+        step = back[i][j]
+        if step is None:
+            break
+        kind, previous_i, previous_j, take, score = step
+        if kind == "match":
+            mapping[previous_i] = list(range(previous_j, previous_j + take))
+            scores[previous_i] = float(score)
+        i, j = previous_i, previous_j
+    return mapping, scores
+
+
+def _locate_pdf_word_residuals(
+    words: Sequence[Sequence[Any]],
+    *,
+    page_width: float,
+    page_height: float,
+    canonical_cells: Sequence[Dict[str, Any]],
+    occupied_boxes: Sequence[Sequence[float]],
+    positioned_keys: Sequence[Tuple[int, int]] = (),
+) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    """从 PyMuPDF 真实单词盒找回同一物理格里被拆成多个逻辑格的小标题。
+
+    少数数字页的规范表会把一个纵向合并物理格里的多段小标题拆成独立规范格，
+    ``fitz.Table.extract`` 却只给整块一个大盒。这里仅在所选物理表内，用连续的
+    PDF 单词序列精确匹配尚未定位的规范格文字；候选框必须完全在页内、不得与
+    已交付的格框重叠，并且未占用位置只能出现一次。否则宁可留空，不用近似列
+    宽或字符比例切片。
+    """
+    if not words or page_width <= 0 or page_height <= 0:
+        return {}
+    tokens: List[str] = []
+    token_boxes: List[List[float]] = []
+    for word in words:
+        if len(word) < 5:
+            continue
+        for token in _tokens(word[4]):
+            tokens.append(token)
+            token_boxes.append([float(word[0]), float(word[1]), float(word[2]), float(word[3])])
+    if not tokens:
+        return {}
+    occupied = [list(box[:4]) for box in occupied_boxes if _is_box(box)]
+    already_positioned = set(positioned_keys)
+    residuals: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for cell in sorted(canonical_cells, key=lambda item: (int(item["row"]), int(item["col"]))):
+        key = (int(cell["row"]), int(cell["col"]))
+        if key in already_positioned or key in residuals:
+            continue
+        needle = _tokens(cell.get("text", ""))
+        if not needle or len(needle) > len(tokens):
+            continue
+        candidates: List[List[float]] = []
+        for start in range(0, len(tokens) - len(needle) + 1):
+            if tokens[start:start + len(needle)] != needle:
+                continue
+            used = token_boxes[start:start + len(needle)]
+            raw = [
+                min(box[0] for box in used) / page_width,
+                min(box[1] for box in used) / page_height,
+                max(box[2] for box in used) / page_width,
+                max(box[3] for box in used) / page_height,
+            ]
+            if not _is_box(raw) or any(value < 0.0 or value > 1.0 for value in raw):
+                continue
+            if any(_box_intersection(raw, box) > 1e-10 for box in occupied):
+                continue
+            candidates.append([round(value, 6) for value in raw])
+        if len(candidates) != 1:
+            continue
+        box = candidates[0]
+        residuals[key] = {"bbox": box, "score": 1.0, "method": "pdf_word_run"}
+        occupied.append(box)
+    return residuals
+
+
+def _locate_digital_table(
+    page: Any,
+    node: Dict[str, Any],
+    grid: Dict[str, Any],
+) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    """返回 {(row,col): {bbox,score,method}}；没有把握的行列不返回。"""
+    node_bbox = node.get("bbox")
+    if not _is_box(node_bbox):
+        return {}
+    table = _select_pdf_table(page, [float(v) for v in node_bbox[:4]])
+    if table is None:
+        return {}
+    pdf_rows = _pdf_table_rows(table)
+    if not pdf_rows:
+        return {}
+    canonical_rows: List[Dict[str, Any]] = []
+    for row_index in range(int(grid["rows_count"])):
+        row_cells = [cell for cell in grid["cells"] if int(cell["row"]) == row_index]
+        canonical_rows.append({
+            "cells": row_cells,
+            # rowspan 的文字只在其起始行参与一次，避免重复消耗真实行。
+            "tokens": [
+                token
+                for cell in row_cells
+                if cell.get("text", "").strip()
+                for token in _tokens(cell["text"])
+            ],
+        })
+    matches, _ = _align_rows(canonical_rows, pdf_rows)
+    located: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for row_index, (pdf_start, pdf_take, row_score) in matches.items():
+        row_cells = canonical_rows[row_index]["cells"]
+        nonempty = [
+            dict(cell, tokens=_tokens(cell["text"]))
+            for cell in row_cells
+            if cell.get("text", "").strip() and _tokens(cell["text"])
+        ]
+        if not nonempty:
+            continue
+        physical: List[Dict[str, Any]] = []
+        for physical_row in pdf_rows[pdf_start:pdf_start + pdf_take]:
+            physical.extend(
+                cell for cell in physical_row["cells"]
+                if cell["text"].strip() and cell["tokens"]
+            )
+        mapping, scores = _align_cells(nonempty, physical)
+        for cell_index, physical_indices in mapping.items():
+            cell = nonempty[cell_index]
+            box = _union([
+                physical[index]["box"]
+                for index in physical_indices
+                if 0 <= index < len(physical)
+            ])
+            if not _is_box(box):
+                continue
+            located[(int(cell["row"]), int(cell["col"]))] = {
+                "bbox": [round(float(v), 6) for v in box],
+                "score": round(float(scores.get(cell_index, row_score)), 3),
+                "method": "pdf_table_cell",
+            }
+    # 规范表偶把同一合并物理格里的多段小标题拆成独立逻辑格；只有精确且未占用
+    # 的 PDF 单词序列才可补回，普通“重复文本/幽灵行”不会进入此分支。
+    table_box = getattr(table, "bbox", None)
+    if table_box and len(table_box) >= 4 and located:
+        left, top, right, bottom = [float(value) for value in table_box[:4]]
+        table_words = [
+            word for word in page.get_text("words")
+            if len(word) >= 5
+            and left <= (float(word[0]) + float(word[2])) / 2 <= right
+            and top <= (float(word[1]) + float(word[3])) / 2 <= bottom
+        ]
+        located.update(_locate_pdf_word_residuals(
+            table_words,
+            page_width=float(page.rect.width),
+            page_height=float(page.rect.height),
+            canonical_cells=grid["cells"],
+            occupied_boxes=[hit["bbox"] for hit in located.values()],
+            positioned_keys=list(located),
+        ))
+    return located
+
+
+# ---------------------------------------------------------------------------
+# 图片型页面：PaddleOCR 行盒（只负责坐标）
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TableCellOcrConfig:
+    enabled: bool = False
+    base_url: str = "http://127.0.0.1:8302"
+    timeout_seconds: float = 600.0
+
+    @classmethod
+    def from_env(cls, env: Optional[Dict[str, str]] = None) -> "TableCellOcrConfig":
+        source = os.environ if env is None else env
+        raw_enabled = str(source.get("DOCS_TABLE_OCR_ENABLED", "")).strip().lower()
+        if raw_enabled not in _TRUTHY | _FALSY:
+            logger.warning("未识别的 DOCS_TABLE_OCR_ENABLED=%r，按关闭处理", raw_enabled)
+        try:
+            timeout = float(source.get("DOCS_TABLE_OCR_TIMEOUT", "600"))
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError
+        except (TypeError, ValueError):
+            timeout = 600.0
+        return cls(
+            enabled=raw_enabled in _TRUTHY,
+            base_url=str(source.get("DOCS_TABLE_OCR_URL", "http://127.0.0.1:8302")).strip()
+            or "http://127.0.0.1:8302",
+            timeout_seconds=timeout,
+        )
+
+
+class PaddleCellOcr:
+    """按页取 PaddleOCR 行盒；默认关闭，输入只在本机配置的服务处理。"""
+
+    def __init__(self, config: TableCellOcrConfig, *, cache_dir: Optional[Path] = None) -> None:
+        self.config = config
+        self.cache_dir = Path(cache_dir) if cache_dir else None
+        self._memory: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
+
+    @classmethod
+    def from_env(cls, env: Optional[Dict[str, str]] = None) -> "PaddleCellOcr":
+        return cls(TableCellOcrConfig.from_env(env))
+
+    def lines_for_page(self, document: Any, pdf_path: Path, page_idx: int) -> Optional[List[Dict[str, Any]]]:
+        if not self.config.enabled:
+            return None
+        key = (str(pdf_path), int(page_idx))
+        if key in self._memory:
+            return self._memory[key]
+        cache_file = self.cache_dir / f"p{page_idx}.json" if self.cache_dir else None
+        lines: Optional[List[Dict[str, Any]]] = None
+        if cache_file and cache_file.exists():
+            try:
+                lines = normalize_ocr_lines(json.loads(cache_file.read_text(encoding="utf-8")), page_idx=int(page_idx))
+            except Exception as exc:  # 坏缓存按未命中处理，重新请求服务。
+                logger.warning("忽略无法读取的表格单元格 OCR 缓存 %s: %s", cache_file, exc)
+        if lines is None:
+            one = fitz.open()
+            try:
+                one.insert_pdf(document, from_page=int(page_idx), to_page=int(page_idx))
+                pdf_bytes = one.tobytes()
+            finally:
+                one.close()
+            payload = self._post_page(pdf_bytes)
+            lines = normalize_ocr_lines(payload, page_idx=int(page_idx))
+            if cache_file:
+                try:
+                    cache_file.parent.mkdir(parents=True, exist_ok=True)
+                    cache_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+                except OSError as exc:
+                    logger.warning("写入表格单元格 OCR 缓存失败 %s: %s", cache_file, exc)
+        self._memory[key] = lines
+        return lines
+
+    def _post_page(self, pdf_bytes: bytes) -> Dict[str, Any]:
+        url = self.config.base_url.rstrip("/") + "/layout-parsing"
+        body = {
+            "file": base64.b64encode(pdf_bytes).decode("ascii"),
+            "fileType": 0,
+            # 关闭会重排/扭转页面的预处理。这里的坐标必须对应原始 PDF 页，
+            # 否则模型看到的“校正后页面”无法与该页的规范表/PDF 高亮对齐。
+            "useDocOrientationClassify": False,
+            "useDocUnwarping": False,
+            "useTextlineOrientation": False,
+            "useTableRecognition": True,
+            "useFormulaRecognition": True,
+            "useChartRecognition": False,
+            "useSealRecognition": False,
+            "visualize": False,
+            "returnMarkdownImages": False,
+        }
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.config.timeout_seconds) as response:
+                raw = response.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise RuntimeError(f"无法访问 OCR 服务 {url}: {exc}") from exc
+        return json.loads(raw)
+
+
+def normalize_ocr_lines(payload: Dict[str, Any], *, page_idx: int) -> List[Dict[str, Any]]:
+    """把 /layout-parsing 的单页返回压成排序后的行文本框（页面归一化坐标）。"""
+    del page_idx  # 由调用方按页隔离；保留参数让测试明确语义。
+    if payload.get("errorCode") not in (0, None):
+        raise ValueError(str(payload.get("errorMsg") or "PaddleOCR 返回错误"))
+    results = ((payload.get("result") or {}).get("layoutParsingResults") or [])
+    if not results:
+        raise ValueError("PaddleOCR 返回没有 layoutParsingResults")
+    pruned = results[0].get("prunedResult") or {}
+    width, height = float(pruned.get("width") or 0), float(pruned.get("height") or 0)
+    if width <= 0 or height <= 0:
+        raise ValueError("PaddleOCR 返回缺少页面宽高")
+    ocr = pruned.get("overall_ocr_res") or {}
+    texts = ocr.get("rec_texts") or []
+    boxes = ocr.get("rec_boxes") or []
+    lines: List[Dict[str, Any]] = []
+    for index, (text, box) in enumerate(zip(texts, boxes)):
+        if not _is_box(box):
+            continue
+        clean = str(text or "").strip()
+        if not clean:
+            continue
+        normalized = [
+            max(0.0, min(1.0, float(box[0]) / width)),
+            max(0.0, min(1.0, float(box[1]) / height)),
+            max(0.0, min(1.0, float(box[2]) / width)),
+            max(0.0, min(1.0, float(box[3]) / height)),
+        ]
+        lines.append({"idx": index, "text": clean, "box": normalized, "tokens": _tokens(clean)})
+    lines.sort(key=lambda line: (line["box"][1], line["box"][0], line["idx"]))
+    return lines
+
+
+def _ocr_lines_for_node(
+    page_lines: Sequence[Dict[str, Any]],
+    peers: Sequence[Dict[str, Any]],
+    node: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    if not page_lines:
+        return []
+    if len(peers) == 1:
+        low = float(node["bbox"][1]) - 0.03
+        high = float(node["bbox"][3]) + 0.03
+        return [
+            line for line in page_lines
+            if low <= (line["box"][1] + line["box"][3]) / 2 <= high
+        ]
+    # 同页多张规范表（例如 p36 的 8 张表单）：每个行盒只归最近的一张。
+    def distance(peer: Dict[str, Any], line: Dict[str, Any]) -> float:
+        box, candidate = line["box"], peer["bbox"]
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        dx = max(float(candidate[0]) - x, 0.0, x - float(candidate[2]))
+        dy = max(float(candidate[1]) - y, 0.0, y - float(candidate[3]))
+        return dx * dx + dy * dy
+    return [line for line in page_lines if min(peers, key=lambda peer: distance(peer, line)) is node]
+
+
+def _align_ocr_rows(
+    canonical_rows: Sequence[Dict[str, Any]],
+    lines: Sequence[Dict[str, Any]],
+    *,
+    threshold: float = 0.55,
+    merge_penalty: float = 0.015,
+    max_take: int = 16,
+) -> Tuple[Dict[int, Tuple[int, int, float]], float]:
+    n, m = len(canonical_rows), len(lines)
+    negative = -1e9
+    dp = [[negative] * (m + 1) for _ in range(n + 1)]
+    back: List[List[Any]] = [[None] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            value = dp[i][j]
+            if value <= negative / 2:
+                continue
+            if i < n and value > dp[i + 1][j]:
+                dp[i + 1][j] = value
+                back[i + 1][j] = ("skip_c", i, j, 0, 0.0)
+            if j < m and value > dp[i][j + 1]:
+                dp[i][j + 1] = value
+                back[i][j + 1] = ("skip_l", i, j, 0, 0.0)
+            if i >= n or not canonical_rows[i]["tokens"]:
+                continue
+            line_tokens: List[str] = []
+            for k in range(1, min(max_take, m - j) + 1):
+                line_tokens += lines[j + k - 1]["tokens"]
+                if not line_tokens:
+                    continue
+                score = _similarity(canonical_rows[i]["tokens"], line_tokens)
+                if score < threshold:
+                    continue
+                gain = score - merge_penalty * (k - 1)
+                if value + gain > dp[i + 1][j + k]:
+                    dp[i + 1][j + k] = value + gain
+                    back[i + 1][j + k] = ("match", i, j, k, score)
+    i, j = n, m
+    matches: Dict[int, Tuple[int, int, float]] = {}
+    while i or j:
+        step = back[i][j]
+        if step is None:
+            break
+        kind, previous_i, previous_j, take, score = step
+        if kind == "match":
+            matches[previous_i] = (previous_j, take, float(score))
+        i, j = previous_i, previous_j
+    return matches, float(dp[n][m])
+
+
+def _distribute_ocr_lines(
+    row_cells: Sequence[Dict[str, Any]],
+    assigned_lines: Sequence[Dict[str, Any]],
+    node: Dict[str, Any],
+    grid: Dict[str, Any],
+) -> Dict[int, Tuple[List[float], str, float]]:
+    """仅用完整且归属唯一的 OCR 行盒覆盖规范单元格。
+
+    OCR 行可能横跨多个规范格，也可能出现多个相同的 ``NA``。对这两种情况
+    没有真实的字/词级边界可用，不能按字符比例或近似列位置切分线框。这里的
+    文本相等核对忽略空白和标点：``01-Apr-2026 04:00 PM`` 与
+    ``01-Apr-202604:00PM`` 是同一串字符。只接受识别线的全部字符可归属到规范
+    格、且所有归属线的真实框并集字符数/频次恰好覆盖该格；一个单元格占多条
+    OCR 行时，只合并确实归属于它的真实行盒。跨两格的合并线不切分、不盗用。
+    """
+    del node, grid
+    if not assigned_lines:
+        return {}
+    if len(row_cells) == 1:
+        return {0: (_union([line["box"] for line in assigned_lines]), "ocr_row", 1.0)}
+    cell_texts = [_compact(cell["text"]) for cell in row_cells]
+    cell_counts = [Counter(text) for text in cell_texts]
+    owners: Dict[int, List[Dict[str, Any]]] = {}
+    matched_counts: Dict[int, Counter] = {}
+    repeated: Dict[Tuple[str, Tuple[int, ...]], List[Dict[str, Any]]] = {}
+    for line in assigned_lines:
+        line_text = _compact(line["text"])
+        if not line_text:
+            continue
+        line_counts = Counter(line_text)
+        exact = [index for index, text in enumerate(cell_texts) if text == line_text]
+        if len(exact) > 1:
+            # 同一行里完全相同的重复值（典型是多个 NA）。当识别到的重复行数
+            # 与完全相同值的规范格数相等时，左右位置顺序是可由真实框确定的：
+            # OCR 行从左到右只能依次对应规范行中从左到右的相同值格。
+            # 少识别一条就不配对，避免猜它属于哪个格。
+            signature = (line_text, tuple(exact))
+            repeated.setdefault(signature, []).append(line)
+            continue
+        if len(exact) == 1:
+            candidates = exact
+        else:
+            # 一条较长规范格的片段（如换行后的继续行）。先只接受唯一包含它的
+            # 规范格；最终仍须由多条真实行盒完整覆盖整个格，短词偶遇不会成框。
+            candidates = [
+                index
+                for index, available in enumerate(cell_counts)
+                if available and line_text in cell_texts[index]
+            ]
+        if len(candidates) != 1:
+            continue
+        owner = candidates[0]
+        owners.setdefault(owner, []).append(line)
+        matched_counts[owner] = matched_counts.get(owner, Counter()) + line_counts
+    for (line_text, candidates), repeated_lines in repeated.items():
+        if len(candidates) != len(repeated_lines):
+            continue
+        if any(cell_texts[index] != line_text for index in candidates):
+            continue
+        ordered_lines = sorted(repeated_lines, key=lambda line: (line["box"][0], line["box"][1]))
+        for owner, line in zip(candidates, ordered_lines):
+            owners.setdefault(owner, []).append(line)
+            matched_counts[owner] = matched_counts.get(owner, Counter()) + Counter(line_text)
+    result: Dict[int, Tuple[List[float], str, float]] = {}
+    for index, owned_lines in owners.items():
+        total = len(cell_texts[index])
+        if total <= 0:
+            continue
+        coverage = sum(matched_counts[index].values()) / max(1, total)
+        if coverage < _OCR_LINE_MIN_COVERAGE:
+            continue
+        result[index] = (
+            _union([line["box"] for line in owned_lines]),
+            "ocr_line",
+            round(min(1.0, coverage), 3),
+        )
+    # PaddleOCR 偶尔会把一行文字识别正确，但 rec_box 横向跨进邻格（本样张
+    # p16 row13 的发布时间框就覆盖了旁边 Corr.pdf 的大部分）。字符匹配本身
+    # 无法发现这种几何冲突；当两个候选框重叠超过较小框的一半时，框已不能
+    # 作为格级定位证据，宁可两格都留空，也不输出会亮到邻格的伪精确框。
+    def box_area(box: Sequence[float]) -> float:
+        return max(0.0, float(box[2]) - float(box[0])) * max(0.0, float(box[3]) - float(box[1]))
+
+    conflicting: set[int] = set()
+    indices = sorted(result)
+    for left_at, left in enumerate(indices):
+        left_box = result[left][0]
+        left_area = box_area(left_box)
+        for right in indices[left_at + 1:]:
+            right_box = result[right][0]
+            overlap = box_area([
+                max(float(left_box[0]), float(right_box[0])),
+                max(float(left_box[1]), float(right_box[1])),
+                min(float(left_box[2]), float(right_box[2])),
+                min(float(left_box[3]), float(right_box[3])),
+            ])
+            smaller = min(left_area, box_area(right_box))
+            if smaller > 0.0 and overlap / smaller > 0.5:
+                conflicting.update((left, right))
+    for index in conflicting:
+        result.pop(index, None)
+    return result
+
+
+def _locate_ocr_table(
+    node: Dict[str, Any],
+    grid: Dict[str, Any],
+    lines: Sequence[Dict[str, Any]],
+) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    canonical_rows: List[Dict[str, Any]] = []
+    for row_index in range(int(grid["rows_count"])):
+        row_cells = [cell for cell in grid["cells"] if int(cell["row"]) == row_index]
+        canonical_rows.append({
+            "cells": row_cells,
+            "tokens": [
+                token
+                for cell in row_cells
+                if cell.get("text", "").strip()
+                for token in _tokens(cell["text"])
+            ],
+        })
+    matches, _ = _align_ocr_rows(canonical_rows, lines)
+    located: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for row_index, (line_start, line_take, row_score) in matches.items():
+        nonempty = [cell for cell in canonical_rows[row_index]["cells"] if cell.get("text", "").strip()]
+        if not nonempty:
+            continue
+        prepared = [dict(cell, tokens=_tokens(cell["text"])) for cell in nonempty]
+        assigned = list(lines[line_start:line_start + line_take])
+        distribution = _distribute_ocr_lines(prepared, assigned, node, grid)
+        for index, (box, method, confidence) in distribution.items():
+            cell = nonempty[index]
+            if not _is_box(box):
+                continue
+            position_confidence = row_score if method == "ocr_row" else confidence
+            located[(int(cell["row"]), int(cell["col"]))] = {
+                "bbox": [round(float(v), 6) for v in box],
+                "score": round(float(row_score), 3),
+                "confidence": round(float(position_confidence), 3),
+                "method": method,
+            }
+    return located
+
+
+# ---------------------------------------------------------------------------
+# 管线入口
+# ---------------------------------------------------------------------------
+
+
+def _page_text_words(page: Any) -> int:
+    try:
+        return len(page.get_text("words"))
+    except Exception:
+        return 0
+
+
+def locate_graph_nodes_table_cells(
+    nodes: Sequence[Dict[str, Any]],
+    *,
+    pdf_path: Optional[str] = None,
+    ocr_client: Optional[PaddleCellOcr] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """用真实 PDF / OCR 坐标重建 ``table_cells``，不改变规范表格内容。
+
+    没有可用 PDF 时回退原 ``estimated`` 行为，保证非 PDF 来源的旧调用兼容。
+    存在 PDF 时，不能定位的单元格写 ``bbox=None``，不再用均匀估算伪造坐标。
+    """
+    if not pdf_path or not Path(str(pdf_path)).is_file():
+        return enrich_graph_nodes_table_cells(nodes)
+    stats: Dict[str, Any] = {
+        "total_tables": 0,
+        "enriched": 0,
+        "skipped": 0,
+        "positioned_tables": 0,
+        "unpositioned_tables": 0,
+        "total_cells": 0,
+        "nonempty_cells": 0,
+        "positioned_cells": 0,
+        "positioned_nonempty_cells": 0,
+        "pdf_tables": 0,
+        "ocr_tables": 0,
+        "ocr_pages": 0,
+        "ocr_error": None,
+    }
+    if not nodes:
+        return list(nodes or []), stats
+    updated = [dict(node) for node in nodes]
+    try:
+        document = fitz.open(str(pdf_path))
+    except Exception as exc:
+        logger.warning("表格单元格PDF定位：无法打开 %s，回退旧估算: %s", pdf_path, exc)
+        return enrich_graph_nodes_table_cells(nodes)
+    try:
+        if ocr_client is None:
+            ocr_client = PaddleCellOcr.from_env()
+        page_text_cache: Dict[int, bool] = {}
+        page_tables: Dict[int, List[Dict[str, Any]]] = {}
+        page_lines_cache: Dict[int, Optional[List[Dict[str, Any]]]] = {}
+        for node in updated:
+            if str(node.get("block_type") or "").strip() != "table":
+                continue
+            stats["total_tables"] += 1
+            if "table_cells" in node:
+                continue
+            node.pop("table_cells_confidence", None)
+            node.pop("table_cells_layout_status", None)
+            html = str(node.get("table_html") or "")
+            grid = parse_table_grid(html)
+            if not grid["cells"]:
+                stats["skipped"] += 1
+                continue
+            page_index = int(node.get("page_idx") or 0)
+            if page_index < 0 or page_index >= len(document):
+                stats["skipped"] += 1
+                continue
+            if page_index not in page_text_cache:
+                page_text_cache[page_index] = _page_text_words(document[page_index]) > 5
+            page = document[page_index]
+            located: Dict[Tuple[int, int], Dict[str, Any]] = {}
+            source = TABLE_CELLS_SOURCE_UNPOSITIONED
+            if page_text_cache[page_index]:
+                located = _locate_digital_table(page, node, grid)
+                if located:
+                    source = TABLE_CELLS_SOURCE_PDF
+            # 图片页（以及数字页 fitz 完全匹配失败时）才请求 OCR；行盒按页缓存。
+            if not located and ocr_client is not None and ocr_client.config.enabled and _is_box(node.get("bbox")):
+                try:
+                    if page_index not in page_lines_cache:
+                        page_lines_cache[page_index] = ocr_client.lines_for_page(document, Path(str(pdf_path)), page_index)
+                        stats["ocr_pages"] += 1
+                    all_lines = page_lines_cache[page_index] or []
+                    if page_index not in page_tables:
+                        page_tables[page_index] = [
+                            peer for peer in updated
+                            if str(peer.get("block_type") or "").strip() == "table"
+                            and int(peer.get("page_idx") or 0) == page_index
+                            and _is_box(peer.get("bbox"))
+                        ]
+                    lines = _ocr_lines_for_node(all_lines, page_tables[page_index], node)
+                    located = _locate_ocr_table(node, grid, lines)
+                    if located:
+                        source = TABLE_CELLS_SOURCE_OCR
+                except Exception as exc:
+                    stats["ocr_error"] = str(exc)
+                    logger.warning("表格单元格OCR定位失败 page=%s: %s", page_index, exc)
+            output_cells: List[Dict[str, Any]] = []
+            for canonical in sorted(grid["cells"], key=lambda c: (int(c["row"]), int(c["col"]))):
+                row, col = int(canonical["row"]), int(canonical["col"])
+                text = str(canonical.get("text") or "")
+                cell: Dict[str, Any] = {
+                    "row": row,
+                    "col": col,
+                    "rowspan": int(canonical.get("rowspan") or 1),
+                    "colspan": int(canonical.get("colspan") or 1),
+                    "page_idx": page_index,
+                    "bbox": None,
+                    "text": text,
+                }
+                hit = located.get((row, col))
+                if hit is not None:
+                    cell["bbox"] = hit["bbox"]
+                    cell["position_method"] = hit.get("method")
+                    if "confidence" in hit:
+                        cell["position_confidence"] = hit["confidence"]
+                    cell["position_score"] = hit.get("score")
+                output_cells.append(cell)
+            if not output_cells:
+                stats["skipped"] += 1
+                continue
+            positioned = sum(1 for cell in output_cells if _is_box(cell.get("bbox")))
+            nonempty = sum(1 for cell in output_cells if str(cell.get("text") or "").strip())
+            node["table_cells"] = output_cells
+            node["table_cells_source"] = source
+            if positioned:
+                stats["enriched"] += 1
+                stats["positioned_tables"] += 1
+                if source == TABLE_CELLS_SOURCE_OCR:
+                    stats["ocr_tables"] += 1
+                elif source == TABLE_CELLS_SOURCE_PDF:
+                    stats["pdf_tables"] += 1
+            else:
+                stats["unpositioned_tables"] += 1
+                node["table_cells_confidence"] = TABLE_CELLS_CONFIDENCE_LOW
+                node["table_cells_layout_status"] = TABLE_CELLS_LAYOUT_UNUSABLE
+            stats["total_cells"] += len(output_cells)
+            stats["nonempty_cells"] += nonempty
+            stats["positioned_cells"] += positioned
+            stats["positioned_nonempty_cells"] += sum(
+                1 for cell in output_cells if str(cell.get("text") or "").strip() and _is_box(cell.get("bbox"))
+            )
+    finally:
+        document.close()
+    return updated, stats
+
+
+__all__ = [
+    "PaddleCellOcr",
+    "TableCellOcrConfig",
+    "TABLE_CELLS_SOURCE_OCR",
+    "TABLE_CELLS_SOURCE_PDF",
+    "locate_graph_nodes_table_cells",
+    "normalize_ocr_lines",
+]

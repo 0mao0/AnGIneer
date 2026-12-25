@@ -8,6 +8,8 @@ export interface LinkedHighlightLike {
   itemId: string
   structuredItemId?: string
   linkedFormulaItemIds?: string[]
+  type?: string
+  parentNodeId?: string
 }
 
 export interface GraphNodeLike {
@@ -83,6 +85,13 @@ export const collectGroupHighlightIds = (
   expandSection: boolean = true
 ): string[] => {
   if (!activeItemId) return []
+  const primaryHighlight = primaryHighlightId
+    ? (highlights || []).find(highlight => highlight.id === primaryHighlightId)
+    : null
+  // 单格是规范表节点内部的精确目标，不能扩展成整表/章节的全部高亮框。
+  if (primaryHighlight?.type === 'table-cell' && primaryHighlight.parentNodeId) {
+    return [primaryHighlight.id]
+  }
   const nodeList = nodes || []
   const activeNode = nodeList.find(
     node => String(node.id || '') === activeItemId || String(node.block_uid || '') === activeItemId

@@ -170,6 +170,7 @@
             :roots="displayRoots"
             :expanded-node-ids="expandedNodeIds"
             :active-node-id="activeNodeIdForGraphTree"
+            :active-cell-id="props.activeCellId"
             :selected-node-ids="selectedNodeIdSet"
             :source-file-path="sourceFilePath"
             :show-furniture="showFurniture"
@@ -287,6 +288,7 @@ const props = defineProps<{
   hasParsedContent: boolean
   contentScrollPercent: number
   activeLinkedItemId: string | null
+  activeCellId?: string | null
   activeLineRange: { start: number; end: number } | null
   sourceFilePath?: string
   graphData?: DocBlocksGraphType | null

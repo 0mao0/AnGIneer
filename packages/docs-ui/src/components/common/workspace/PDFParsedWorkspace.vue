@@ -43,6 +43,7 @@
               :hasParsedContent="hasParsedContent"
               :contentScrollPercent="rightScrollPercent"
               :activeLinkedItemId="activeLinkedItemId"
+              :activeCellId="activeTableCellId"
               :activeLineRange="activeLinkedLineRange"
               :sourceFilePath="filePath"
               :graphData="props.graphData"
@@ -240,6 +241,7 @@ const {
   activeLinkedItemId,
   activeLinkedHighlightIds,
   activeLeftHighlightId,
+  activeTableCellId,
   pdfClickActiveItemId,
   activeLinkedLineRange,
   onHoverLinkedItem,

@@ -25,6 +25,7 @@ import '@angineer/docs-ui/style' // 可选：.docs-component 基础排版（组�
 
 - 组件：`SmartTree`（桥接 `@angineer/smartree`）、`KnowledgeTree`、`PDFParsedWorkspace`、`PDFParsedViewerCombo`、`PDF_Viewer`、`Preview_Markdown`
 - Composables：`useKnowledgeTree`、`useDocBlocksGraph`、`useParsedPdfViewer`、`useParsedPdfIndexTree`、`useWorkspaceLinkage`、`useWorkspacePreview`、`useKnowledgeCitation`、`useKnowledgeParse`、`useKnowledgeStructuredIndex`、`useRefAnchor`、`useResourceAdapter` 等
+- 表格单元格定位：`buildNodeTableCellHighlights`、`getPositionedTableCells`、`getTableCellId`、`isTableCellHighlight`、`normalizeTableCellRect` 及 `TableCellHighlight` 等类型
 - 子路径导出：`@angineer/docs-ui/style`
 
 ## 主题定制
@@ -34,7 +35,7 @@ import '@angineer/docs-ui/style' // 可选：.docs-component 基础排版（组�
 ## 测试
 
 ```bash
-pnpm --filter @angineer/docs-ui test        # 48 个用例（tsx + node:test，含 Vite ssr 集成用例）
+pnpm --filter @angineer/docs-ui test        # 52 个用例（tsx + node:test，含 Vite ssr 集成用例）
 pnpm --filter @angineer/docs-ui typecheck   # vue-tsc
 ```
 
@@ -662,3 +663,47 @@ props（均向后兼容，悬浮提示默认开启，关键词强调默认沿用
 ```
 
 内置亮色 / 暗色默认值（含 `--dp-title-prefix-{tone}-*` 五套语义色）经测试覆盖：提示框正文、命中文字与徽标文字对小字号对比度均不低于 4.5:1；暗色下不再使用固定的 `#d4380d` 命中色，而是随主题切换的浅暖色。
+
+## 20. 规范表格单元格高亮（v0.3.6）
+
+`angineer-docs-core >= 0.1.15` 会在规范表节点上输出 `table_cells[].bbox`（相对页面的归一化 `[x0,y0,x1,y1]`）以及节点级的 `table_cells_source`。单元格定位只补充坐标，不替换规范表的 HTML、行列或文字。只有 `table_cells_source` 为 `pdf` / `ocr` 且 `bbox` 合法非退化的格才会生成高亮；`estimated`、`unpositioned`、空框走文字只读展示。
+
+### 20.1 使用完整工作区
+
+使用 `PDFParsedWorkspace` / `PDFParsedViewerCombo` 时无需额外接线：只要传入包含新版 `table_cells` 的图数据，`Preview_IndexTree` 会为规范表单元格绑定可点击区域，`useWorkspaceLinkage` 自动生成 `type: 'table-cell'` 的高亮，点选、悬停、键盘回车与 PDF 双向回亮均已接入。`dark` 主题下树内规范表也使用暗色表面和可读文字。
+
+### 20.2 自行拼装底层 `PDF_Viewer`
+
+直接使用底层 `PDF_Viewer` 的宿主需要自己传入 `highlights`。从包根导入纯函数，把每个规范表节点生成的格高亮与原有引用高亮合并即可：
+
+```ts
+import {
+  PDF_Viewer,
+  buildNodeTableCellHighlights,
+  isTableCellHighlight,
+  type TableCellHighlight,
+} from '@angineer/docs-ui'
+
+// sourceNodes / translatedNodes 分别来自两份文档的新版解析结果。
+const sourceCellHighlights: TableCellHighlight[] = sourceNodes.flatMap(buildNodeTableCellHighlights)
+const translatedCellHighlights: TableCellHighlight[] = translatedNodes.flatMap(buildNodeTableCellHighlights)
+```
+
+每个生成项都包含稳定的 `id`/`itemId = table-cell:<nodeId>:<cellIndex>`、`parentNodeId`、`cellIndex`、`page`（1-based）、归一化 `left/top/width/height`、`text`/`cellText` 与 `type: 'table-cell'`，可直接与已有 `highlights` 合并传给 `PDF_Viewer`。点击事件 `@select-highlight` 会回传完整 item，可用 `isTableCellHighlight(item)` 或 `item.type === 'table-cell'` 区分；`@hover-highlight` 回传的是 `itemId`（或 `null`）。
+
+```ts
+function onSelectHighlight(item: TableCellHighlight | { type?: string }) {
+  if (!isTableCellHighlight(item)) return
+  // item.parentNodeId + item.cellIndex 可反查规范表里的原格。
+  activeHighlightIds.value = [item.id]
+  clickedHighlightId.value = item.id // 点击后保持锁定；hover(null) 时不要清掉它
+}
+```
+
+宿主若用 `activeHighlightIds` 精确控制单个格，鼠标移出时 `@hover-highlight` 可能发出 `null`，它只应结束临时悬停预览，不应清除 `activeHighlightIds` 中点击锁定的格。`PDF_Viewer` 只负责显示与派发事件，不会自行读取 graph 或翻译对齐结果。
+
+### 20.3 两个 Viewer（原文 / 译文）的边界
+
+- 两侧各自使用对应文档解析出来的节点：左侧 `sourceNodes`，右侧 `translatedNodes`。译文 PDF 也必须经过新版 `angineer-docs-core` 才能得到自己的 `table_cells[].bbox`，不能拿原文坐标套译文页面。
+- 本包保证同一 Viewer 内规范格和 PDF 框逐格联动，并给出跨侧可引用的稳定格 ID；**不提供中英文单元格语义对齐**。若点击原文格还要自动高亮译文对应格，业务方需要自行提供 `sourceCellId -> translatedCellId` 映射，并把右侧 `activeHighlightIds` 设置为映射到的译格 ID。
+- 不是每个规范格都有坐标。上游只给真实文本表物理格或无文本层表的严格 OCR 证据格写 bbox；其余 `bbox` 为 `null`，仍保留规范文字但不参与交互。宿主可用 `getPositionedTableCells(node)` 查看实际可交互格数量。

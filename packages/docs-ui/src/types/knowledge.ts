@@ -127,6 +127,9 @@ export interface DocBlockNode {
     page_idx?: number | null
     /** 为 null 时正文仍可用，但坐标不可用于版式还原。 */
     bbox?: [number, number, number, number] | null
+    position_method?: 'pdf' | 'ocr' | string | null
+    position_confidence?: 'high' | 'medium' | 'low' | string | null
+    position_score?: number | null
   }> | null
   table_cells_source?: 'estimated' | 'unpositioned' | string | null
   table_cells_confidence?: 'low' | string | null

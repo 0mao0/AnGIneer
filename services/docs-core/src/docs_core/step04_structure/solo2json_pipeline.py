@@ -638,10 +638,16 @@ def build_structured_index_for_doc(
         )
         result.nodes, table_stats = enrich_graph_nodes_table_semantics(result.nodes)
         _emit_step(on_step, "表格语义 enrich", "done", f"{table_stats['enriched']} tables")
-        from docs_core.step04_structure.shared.table_cells import (
-            enrich_graph_nodes_table_cells,
+        from docs_core.step04_structure.shared.table_cell_locator import (
+            locate_graph_nodes_table_cells,
         )
-        result.nodes, table_cells_stats = enrich_graph_nodes_table_cells(result.nodes)
+        source_pdf = doc_info.get("render_pdf") or doc_info.get("source_file")
+        if not (source_pdf and str(source_pdf).lower().endswith(".pdf") and Path(source_pdf).is_file()):
+            source_pdf = None
+        result.nodes, table_cells_stats = locate_graph_nodes_table_cells(
+            result.nodes,
+            pdf_path=source_pdf,
+        )
         _emit_step(on_step, "表格单元格坐标 enrich", "done", f"{table_cells_stats['enriched']} tables")
 
     # 以引擎 stats 打底再覆盖：直接新建 dict 会把引擎侧的可观测计数（continuation_text_reattaches

@@ -3,6 +3,7 @@ import type { StructuredIndexItem } from '../types/knowledge'
 import type { PreviewMode } from './useParsedPdfViewer'
 import { collectGroupHighlightIds } from '../utils/highlightGroup'
 import { collectItemRefs, hasExactItemRef, isFurnitureNode } from '../utils/knowledge'
+import { buildNodeTableCellHighlights, isTableCellHighlight } from '../utils/tableCells'
 
 export interface LinkedHighlight {
   id: string
@@ -20,6 +21,12 @@ export interface LinkedHighlight {
   contdTargetId?: string | null
   tableMergeId?: string | null
   linkedFormulaItemIds?: string[]
+  text?: string
+  hoverText?: string
+  matchText?: string
+  parentNodeId?: string
+  cellIndex?: number
+  cellText?: string
 }
 
 interface RectBounds {
@@ -602,7 +609,10 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
       || options.activeTab.value === 'Preview_KnowledgeGraph'
     const showFurniture = options.showFurniture?.value ?? true
     const nodes = options.graphData.value?.nodes || []
-    const hasBboxData = nodes.length > 0 && nodes.some(node => node.bbox || node.merged_bboxes || node.page_bboxes)
+    // 只有规范表节点里真实命中版式的单元格才生成高亮；旧 estimated/unpositioned 格不会进入。
+    const tableCellHighlights = nodes.flatMap(node => buildNodeTableCellHighlights(node))
+    const hasBboxData = tableCellHighlights.length > 0
+      || (nodes.length > 0 && nodes.some(node => node.bbox || node.merged_bboxes || node.page_bboxes))
     if (!hasBboxData) return []
     const nodeSeqKeyMap = new Map<string, string>()
     nodes.forEach(node => {
@@ -838,7 +848,7 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
       })
       return Array.from(uniqueMap.values())
     })
-    const allHighlights = [...highlightPool, ...supplementalHighlights]
+    const allHighlights: LinkedHighlight[] = [...highlightPool, ...supplementalHighlights, ...tableCellHighlights]
 
     if (!options.structuredItems.value.length) {
       return allHighlights
@@ -967,6 +977,9 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
    * 根据当前右侧视图，选择更合适的激活 ID。
    */
   const resolveRightPaneActiveId = (target: LinkedHighlight, fallbackId: string | null = null) => {
+    if (isTableCellHighlight(target)) {
+      return target.parentNodeId || fallbackId
+    }
     if (options.activeTab.value === 'Preview_IndexTree' || options.activeTab.value === 'Preview_IndexGraph' || options.activeTab.value === 'Preview_KnowledgeGraph') {
       return target.itemId || target.structuredItemId || fallbackId
     }
@@ -1025,11 +1038,18 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
       pdfClickActiveItemId.value = null
     }
     if (!itemId) {
+      // 点击后 PDF 自动滚动会立即触发一次 mouseleave；此时不能清掉点击锁定的目标。
+      if (pdfClickActiveItemId.value) return
       activeLinkedItemId.value = null
       activeLinkedHighlightOverrideId.value = null
       return
     }
     const target = resolveLinkedHighlight(itemId, itemId)
+    if (isTableCellHighlight(target)) {
+      activeLinkedItemId.value = target.parentNodeId || null
+      activeLinkedHighlightOverrideId.value = target.id
+      return
+    }
     activeLinkedItemId.value = target?.itemId || itemId
     activeLinkedHighlightOverrideId.value = target?.id || null
   }
@@ -1042,9 +1062,15 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
     let target: LinkedHighlight | null = null
     if (typeof payload !== 'string') {
       pdfClickActiveItemId.value = payload.itemId || null
-      // PDF 内点击：锁定到节点 id（不锁具体框），公式框+编号框等同一节点 bbox 一起高亮
-      activeLinkedItemId.value = payload.itemId || payload.structuredItemId || null
-      activeLinkedHighlightOverrideId.value = null
+      if (isTableCellHighlight(payload)) {
+        // 单元格仍归属于规范表节点；只把该父节点作为树上激活行，用 override 精确锁定单格。
+        activeLinkedItemId.value = payload.parentNodeId || null
+        activeLinkedHighlightOverrideId.value = payload.id
+      } else {
+        // PDF 内点击：锁定到节点 id（不锁具体框），公式框+编号框等同一节点 bbox 一起高亮
+        activeLinkedItemId.value = payload.itemId || payload.structuredItemId || null
+        activeLinkedHighlightOverrideId.value = null
+      }
       target = payload
     } else {
       target = resolveLinkedHighlight(payload, payload, options.isPdf.value ? options.pdfPage.value : null)
@@ -1069,11 +1095,18 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
     scrollPdfToHighlight?: (highlight: LinkedHighlight) => void,
   ) => {
     sectionGroupExpandEnabled.value = true
-    pdfClickActiveItemId.value = itemId
     const target = resolveLinkedHighlight(itemId, itemId, null)
-    // 右侧树点击：同样锁定到节点 id，PDF 里整节点（公式框+编号框）一起高亮
-    activeLinkedItemId.value = itemId
-    activeLinkedHighlightOverrideId.value = null
+    if (isTableCellHighlight(target)) {
+      // 右侧点规范单元格：父节点供树展开/行高亮，PDF 只亮这一个格。
+      pdfClickActiveItemId.value = target.itemId
+      activeLinkedItemId.value = target.parentNodeId || null
+      activeLinkedHighlightOverrideId.value = target.id
+    } else {
+      pdfClickActiveItemId.value = itemId
+      // 右侧树点击普通行：同样锁定到节点 id，PDF 里整节点（公式框+编号框）一起高亮
+      activeLinkedItemId.value = itemId
+      activeLinkedHighlightOverrideId.value = null
+    }
     if (!target) return
     if (isDocumentPreviewActive.value && target.lineStart !== null && target.lineEnd !== null) {
       scrollRightByLine(target.lineStart)
@@ -1089,10 +1122,12 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
 
   const onSelectLineFromRight = (line: number) => {
     sectionGroupExpandEnabled.value = true
+    // 行号导航只能匹配段落/行高亮，不能误跳到按面积更小的单元格叠加层。
+    const lineHighlights = linkedHighlights.value.filter(item => !isTableCellHighlight(item))
     const target = findNearestHighlight(
       Math.max(1, Math.round(line)),
       options.isPdf.value ? options.pdfPage.value : null,
-      linkedHighlights.value
+      lineHighlights.length ? lineHighlights : linkedHighlights.value
     )
     if (!target) return
     activeLinkedItemId.value = target.structuredItemId || target.itemId
@@ -1113,7 +1148,9 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
     if (activeLinkedHighlightOverrideId.value && !linkedHighlights.value.some(item => item.id === activeLinkedHighlightOverrideId.value)) {
       activeLinkedHighlightOverrideId.value = null
     }
-    if (activeLinkedItemId.value && !linkedHighlights.value.some(item =>
+    const activePrimary = activeLinkedHighlight.value
+    const activeCellParent = isTableCellHighlight(activePrimary) && activePrimary.parentNodeId === activeLinkedItemId.value
+    if (activeLinkedItemId.value && !activeCellParent && !linkedHighlights.value.some(item =>
       item.itemId === activeLinkedItemId.value || item.structuredItemId === activeLinkedItemId.value
     )) {
       activeLinkedItemId.value = null
@@ -1121,11 +1158,17 @@ export function useWorkspaceLinkage(options: UseWorkspaceLinkageOptions) {
     }
   }, { immediate: true })
 
+  const activeTableCellId = computed<string | null>(() => {
+    const primary = activeLinkedHighlight.value
+    return isTableCellHighlight(primary) ? primary.id : null
+  })
+
   return {
     linkedHighlights,
     activeLinkedItemId,
     activeLinkedHighlightIds,
     activeLeftHighlightId,
+    activeTableCellId,
     pdfClickActiveItemId,
     activeLinkedLineRange,
     onHoverLinkedItem,
