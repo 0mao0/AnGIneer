@@ -31,14 +31,14 @@ test('clampPageToRange 距离相等取较小页', () => {
 
 test('computeSeededPageHeights 均匀页高按比例换算', () => {
   const { pageHeights, estimated } = computeSeededPageHeights([842, 842, 842], 0.85)
-  assert.deepEqual(pageHeights, { 1: 728, 2: 728, 3: 728 })
-  assert.equal(estimated, 728)
+  assert.deepEqual(pageHeights, { 1: 716, 2: 716, 3: 716 })
+  assert.equal(estimated, 716)
 })
 
 test('computeSeededPageHeights 混合页高逐页保留真实尺寸', () => {
   const { pageHeights, estimated } = computeSeededPageHeights([842, 595], 1)
-  assert.deepEqual(pageHeights, { 1: 854, 2: 607 })
-  assert.equal(estimated, 731)
+  assert.deepEqual(pageHeights, { 1: 842, 2: 595 })
+  assert.equal(estimated, 719)
 })
 
 test('computeSeededPageHeights 空输入返回空', () => {

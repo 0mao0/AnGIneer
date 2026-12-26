@@ -383,7 +383,16 @@ import {
   type SearchWordRect,
 } from '../../../utils/pdfSearch'
 import { renderSearchSnippetHtml } from '../../../utils/searchSnippet'
-import { clampPageToRange, computeSeededPageHeights, normalizePageRange } from '../../../utils/pageRange'
+import {
+  clampPageToRange,
+  computePdfPageLayout,
+  computeSeededPageHeights,
+  isRenderedScaleCurrent,
+  measuredPageWrapperHeight,
+  PDF_MAX_ESTIMATED_PAGE_HEIGHT,
+  normalizePageRange,
+  scalePdfPageHeights,
+} from '../../../utils/pageRange'
 
 export interface PDFViewerNode {
   status?: string
@@ -638,11 +647,9 @@ const MIN_SCALE = 0.1
 const MAX_SCALE = 5.0
 const MAX_PIXEL_SCALE = 3.0
 const SCALE_STEP = 0.1
-const VERTICAL_PADDING = 24
 const PAGE_GAP = 16
 const RENDER_BUFFER = 4
 const FIT_PADDING = 12
-const MIN_PAGE_HEIGHT = 400
 /** 超过该页数不再逐页预取真实页高（大文档会与首屏渲染抢分块请求），改用估算高度 */
 const MAX_PAGE_HEIGHT_PREFETCH = 200
 
@@ -655,6 +662,8 @@ const pdfToolbarRef = ref<HTMLElement | null>(null)
 const toolbarMeasureRef = ref<HTMLElement | null>(null)
 const splitPaneRef = ref<HTMLElement | null>(null)
 const splitPaneResizeObserver = shallowRef<ResizeObserver | null>(null)
+/** 响应式视口宽：容器或侧栏尺寸变化时让已渲染页的居中 left 一起更新。 */
+const pdfViewportWidth = ref(0)
 
 // --- PDF Worker 初始化 ---
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker
@@ -1041,12 +1050,15 @@ function usePdfVirtualScroll(
   let pendingPdfSyncPercent: number | null = null
   let pdfSyncRafId: number | null = null
   let highlightScrollIntent = 0
+  let centerRealignActive = false
   let _lastEmitTime = 0
   let _layoutDirty = true
   let _cachedLayout: { topByPage: number[]; totalHeight: number } | null = null
   let _cachedPageCount = 0
   let _cachedEstHeight = 0
   let _cachedRangeKey = ''
+  /** 已按当前比例实测过的页；预取高度回来时只能补未实测页，不能把真实短页重新抬高。 */
+  const measuredPages = new Set<number>()
 
   const displayPdfPageCount = computed(() => {
     if (props.pdfPageCount && props.pdfPageCount > 1) return props.pdfPageCount
@@ -1070,16 +1082,8 @@ function usePdfVirtualScroll(
     if (!_layoutDirty && _cachedLayout && count === _cachedPageCount && estimatedPageHeight.value === _cachedEstHeight && rangeKey === _cachedRangeKey) {
       return _cachedLayout
     }
-    const topByPage: number[] = []
-    let cursor = VERTICAL_PADDING
     const pages = activePageRange.value
-    for (const page of pages) {
-      topByPage[page] = cursor
-      const ph = pageHeights[page]
-      cursor += (ph > 0) ? ph : estimatedPageHeight.value
-      if (page !== pages[pages.length - 1]) cursor += PAGE_GAP
-    }
-    _cachedLayout = { topByPage, totalHeight: Math.max(1, cursor + VERTICAL_PADDING) }
+    _cachedLayout = computePdfPageLayout(pageHeights, pages, estimatedPageHeight.value)
     _cachedPageCount = count
     _cachedEstHeight = estimatedPageHeight.value
     _cachedRangeKey = rangeKey
@@ -1093,13 +1097,80 @@ function usePdfVirtualScroll(
   function seedRealPageHeights(rawHeights: number[], scale: number) {
     const seeded = computeSeededPageHeights(rawHeights, scale)
     if (!Object.keys(seeded.pageHeights).length) return
-    for (const key of Object.keys(pageHeights)) delete pageHeights[Number(key)]
+    const anchor = captureReadingAnchor()
     for (const [page, height] of Object.entries(seeded.pageHeights)) {
-      pageHeights[Number(page)] = height
+      const pageNumber = Number(page)
+      if (!measuredPages.has(pageNumber)) pageHeights[pageNumber] = height
     }
     if (seeded.estimated > 0) estimatedPageHeight.value = seeded.estimated
     invalidateLayout()
     scheduleRenderedPageRangeUpdate()
+    void restoreReadingAnchor(anchor)
+  }
+
+  function syncVirtualContentHeight() {
+    virtualContentHeight.value = Math.max(1, pageLayout.value.totalHeight)
+  }
+
+  /** 标记某页已在当前缩放下按真实 canvas 测量；估算值不再有资格覆盖它。 */
+  function markPageMeasured(page: number) {
+    measuredPages.add(page)
+  }
+
+  function resetMeasuredPages() {
+    measuredPages.clear()
+  }
+
+  /** 比例变化只预测「已知几何」：固定留白不随缩放，短页不套估算下界。 */
+  function scalePageHeights(scaleRatio: number) {
+    const scaled = scalePdfPageHeights(pageHeights, scaleRatio)
+    for (const key of Object.keys(pageHeights)) delete pageHeights[Number(key)]
+    for (const [page, height] of Object.entries(scaled)) pageHeights[Number(page)] = height
+    measuredPages.clear()
+    invalidateLayout()
+    syncVirtualContentHeight()
+    scheduleRenderedPageRangeUpdate()
+  }
+
+  type PdfReadingAnchor = { page: number; ratio: number; expectedScrollTop: number }
+
+  /**
+   * 刷新布局前记录「视口中线落在当前页的哪个相对位置」。
+   * 缩放/重测只改变页面高度，不应把用户从当前页和原来的阅读位置带走。
+   */
+  function captureReadingAnchor(): PdfReadingAnchor | null {
+    if (centerRealignActive) return null
+    const container = pdfScrollRef.value
+    if (!container || !props.isPdf || container.clientHeight <= 0) return null
+    const page = activePdfPage.value
+    const height = pageHeightOf(page)
+    if (!(height > 0)) return null
+    // 初始停在文首时保持 0，不把「视口中心比例」误当成用户滚动意图。
+    if (container.scrollTop <= 1 && page === activePageRange.value[0]) return null
+    const top = pageLayout.value.topByPage[page] || 0
+    const ratio = Math.max(0, Math.min(1, (container.scrollTop + container.clientHeight / 2 - top) / height))
+    return { page, ratio, expectedScrollTop: container.scrollTop }
+  }
+
+  /** 紧邻布局变更后恢复锚点；DOM 更新后的 nextTick 再校准一次，用户此时已滚动则放弃。 */
+  function restoreReadingAnchor(anchor: PdfReadingAnchor | null) {
+    if (!anchor) return
+    const apply = () => {
+      const container = pdfScrollRef.value
+      if (!container || Math.abs(container.scrollTop - anchor.expectedScrollTop) > 1) return
+      const height = pageHeightOf(anchor.page)
+      if (!(height > 0)) return
+      const top = pageLayout.value.topByPage[anchor.page] || 0
+      const maxTop = Math.max(0, pageLayout.value.totalHeight - container.clientHeight)
+      const targetTop = Math.max(0, Math.min(maxTop, top + anchor.ratio * height - container.clientHeight / 2))
+      applyingExternalPdfScroll.value = true
+      activePdfPage.value = anchor.page
+      container.scrollTop = targetTop
+      anchor.expectedScrollTop = container.scrollTop
+      requestAnimationFrame(() => { applyingExternalPdfScroll.value = false })
+    }
+    apply()
+    void nextTick(apply)
   }
 
   function updateRenderedPageRange() {
@@ -1211,6 +1282,7 @@ function usePdfVirtualScroll(
   function scrollToPdfPage(targetPage: number, behavior: ScrollBehavior = 'auto') {
     if (!props.isPdf || !pdfScrollRef.value) return
     highlightScrollIntent += 1
+    centerRealignActive = false
     const page = clampPage(targetPage)
     const targetTop = Math.max(0, (pageLayout.value.topByPage[page] || 0) - 8)
     activePdfPage.value = page
@@ -1275,13 +1347,14 @@ function usePdfVirtualScroll(
     // 居中定位可能发生在“适应窗口”比例/页高收敛之前；等一帧后再校正会拿到旧几何。
     // 在短窗口内跟随新布局重算目标，直到稳定或用户自己移动滚动位置。
     if (align === 'center') {
+      centerRealignActive = true
       let appliedTop = container.scrollTop
       let stableFrames = 0
       let framesLeft = 45
       const realign = () => {
-        if (intent !== highlightScrollIntent) return
+        if (intent !== highlightScrollIntent) { centerRealignActive = false; return }
         // 用户或其它滚动入口已经移动视口：不把视口抢回来。
-        if (Math.abs(container.scrollTop - appliedTop) > 1) return
+        if (Math.abs(container.scrollTop - appliedTop) > 1) { centerRealignActive = false; return }
         const layoutNow = pageLayout.value
         const pageTopNow = layoutNow.topByPage[page] || 0
         const pageHeightNow = pageHeightOf(page)
@@ -1303,6 +1376,7 @@ function usePdfVirtualScroll(
         }
         framesLeft -= 1
         if (framesLeft > 0 && stableFrames < 4) requestAnimationFrame(realign)
+        else centerRealignActive = false
       }
       requestAnimationFrame(realign)
     }
@@ -1326,7 +1400,8 @@ function usePdfVirtualScroll(
     lastEmittedPdfPercent, displayPdfPageCount, activePageRange, pageHeightOf,
     pageLayout, updateRenderedPageRange, scheduleRenderedPageRangeUpdate,
     scrollToPdfPage, scrollToHighlight, onPdfScroll, goPrevPage, goNextPage, onPageInputChange,
-    invalidateLayout, seedRealPageHeights,
+    invalidateLayout, seedRealPageHeights, markPageMeasured, resetMeasuredPages,
+    scalePageHeights, syncVirtualContentHeight, captureReadingAnchor, restoreReadingAnchor,
   }
 }
 
@@ -1340,6 +1415,10 @@ function usePdfZoom(
     scrollToPdfPage: (page: number, behavior: ScrollBehavior) => void
     displayPdfPageCount: ComputedRef<number>
     invalidateLayout: () => void
+    scalePageHeights: (scaleRatio: number) => void
+    syncVirtualContentHeight: () => void
+    captureReadingAnchor: () => { page: number; ratio: number; expectedScrollTop: number } | null
+    restoreReadingAnchor: (anchor: { page: number; ratio: number; expectedScrollTop: number } | null) => void
   },
   renderedPageMetrics: Record<number, RenderedPageMetrics>,
 ) {
@@ -1421,14 +1500,9 @@ function usePdfZoom(
     if (Math.abs(safeScale - pdfScale.value) < 0.005) { isScaleTransitioning.value = false; return }
     const oldScale = pdfScale.value
     const scaleRatio = safeScale / oldScale
-
-    const scaledPageHeights: Record<number, number> = {}
-    for (const [page, height] of Object.entries(scroll.pageHeights)) {
-      scaledPageHeights[Number(page)] = Math.max(MIN_PAGE_HEIGHT, Math.round(height * scaleRatio))
-    }
-    for (const key of Object.keys(scroll.pageHeights)) delete scroll.pageHeights[Number(key)]
-    scroll.invalidateLayout()
-    for (const [k, v] of Object.entries(scaledPageHeights)) scroll.pageHeights[Number(k)] = v
+    const readingAnchor = scroll.captureReadingAnchor()
+    const previousEstimatedHeight = scroll.estimatedPageHeight.value
+    scroll.scalePageHeights(scaleRatio)
 
     const scaledMetrics: Record<number, RenderedPageMetrics> = {}
     for (const [page, metric] of Object.entries(renderedPageMetrics)) {
@@ -1444,16 +1518,19 @@ function usePdfZoom(
 
     maxPageWidth.value = maxPageWidth.value * scaleRatio
 
-    if (intrinsicPdfPageWidth.value) {
-      const aspectRatio = scroll.estimatedPageHeight.value / (intrinsicPdfPageWidth.value * oldScale) || 1.414
-      scroll.estimatedPageHeight.value = Math.round(intrinsicPdfPageWidth.value * safeScale * aspectRatio)
-    }
+    scroll.estimatedPageHeight.value = Math.max(
+      1,
+      Math.round(previousEstimatedHeight * scaleRatio),
+    )
 
     isScaleTransitioning.value = true
     pdfScale.value = safeScale
+    scroll.invalidateLayout()
+    scroll.syncVirtualContentHeight()
+    void scroll.restoreReadingAnchor(readingAnchor)
     nextTick(() => {
       scroll.scheduleRenderedPageRangeUpdate()
-      if (!isFitToWindowMode.value) scroll.scrollToPdfPage(scroll.activePdfPage.value, 'auto')
+      scroll.restoreReadingAnchor(readingAnchor)
       requestAnimationFrame(() => requestAnimationFrame(() => { isScaleTransitioning.value = false }))
     })
   }
@@ -1489,6 +1566,11 @@ function usePdfMeasurement(
     estimatedPageHeight: Ref<number>
     scheduleRenderedPageRangeUpdate: () => void
     invalidateLayout: () => void
+    markPageMeasured: (page: number) => void
+    resetMeasuredPages: () => void
+    syncVirtualContentHeight: () => void
+    captureReadingAnchor: () => { page: number; ratio: number; expectedScrollTop: number } | null
+    restoreReadingAnchor: (anchor: { page: number; ratio: number; expectedScrollTop: number } | null) => void
   },
   zoom: {
     pdfScale: Ref<number>
@@ -1518,7 +1600,10 @@ function usePdfMeasurement(
     const values = Object.values(scroll.pageHeights).filter(h => h > 0)
     if (!values.length) return
     const total = values.reduce((s, i) => s + i, 0)
-    scroll.estimatedPageHeight.value = Math.max(MIN_PAGE_HEIGHT, Math.min(6000, Math.round(total / values.length)))
+    scroll.estimatedPageHeight.value = Math.max(
+      1,
+      Math.min(PDF_MAX_ESTIMATED_PAGE_HEIGHT, Math.round(total / values.length)),
+    )
   }
 
   function clearAllPageData() {
@@ -1527,6 +1612,7 @@ function usePdfMeasurement(
     pageElements.clear()
     for (const key of Object.keys(scroll.pageHeights)) delete scroll.pageHeights[Number(key)]
     scroll.invalidateLayout()
+    scroll.resetMeasuredPages()
     for (const key of Object.keys(renderedPageMetrics)) delete renderedPageMetrics[Number(key)]
     zoom.maxPageWidth.value = 0
     zoom.hasAppliedInitialFit.value = false
@@ -1549,7 +1635,7 @@ function usePdfMeasurement(
     const mediaRect = mediaElement.getBoundingClientRect()
     const wrapperRect = element.getBoundingClientRect()
     if (mediaRect.width <= 1 || mediaRect.height <= 1) return
-    const nextHeight = Math.max(MIN_PAGE_HEIGHT, Math.round(mediaRect.height + 12))
+    const nextHeight = measuredPageWrapperHeight(mediaRect.height)
     const nextMetrics: RenderedPageMetrics = {
       top: Math.max(0, mediaRect.top - wrapperRect.top),
       left: Math.max(0, mediaRect.left - wrapperRect.left),
@@ -1562,11 +1648,16 @@ function usePdfMeasurement(
     const metricsChanged = !currentMetrics ||
       Math.abs(currentMetrics.scale - nextMetrics.scale) > 0.001 ||
       ['top', 'left', 'width', 'height'].some(k => Math.abs((currentMetrics as any)[k] - (nextMetrics as any)[k]) > 0.5)
+    const layoutAnchor = currentHeight !== nextHeight ? scroll.captureReadingAnchor() : null
+    scroll.markPageMeasured(page)
     if (currentHeight !== nextHeight) {
       scroll.invalidateLayout()
       scroll.pageHeights[page] = nextHeight
       updateEstimatedHeight()
+      scroll.invalidateLayout()
+      scroll.syncVirtualContentHeight()
       scroll.scheduleRenderedPageRangeUpdate()
+      scroll.restoreReadingAnchor(layoutAnchor)
     }
     if (metricsChanged) {
       renderedPageMetrics[page] = nextMetrics
@@ -1597,7 +1688,11 @@ function usePdfMeasurement(
     }
   }
 
-  return { measurePageElement, setPdfPageElement, clearAllPageData }
+  function remeasureRenderedPages() {
+    for (const page of pageElements.keys()) measurePageElement(page)
+  }
+
+  return { measurePageElement, remeasureRenderedPages, setPdfPageElement, clearAllPageData }
 }
 
 // --- Composable: usePdfRendering ---
@@ -1621,6 +1716,8 @@ function usePdfRendering(
 ) {
   const pageCanvasElements = new Map<number, HTMLCanvasElement>()
   const pageRenderTasks = new Map<number, { cancel: () => void; promise: Promise<any> }>()
+  const pageRenderTargetScales = new Map<number, number>()
+  const pageRenderGenerations = new Map<number, number>()
   const pageRenderRafIds = new Map<number, number>()
   const pageRenderFailCount = new Map<number, number>()
 
@@ -1628,6 +1725,8 @@ function usePdfRendering(
     const task = pageRenderTasks.get(page)
     task?.cancel()
     pageRenderTasks.delete(page)
+    pageRenderTargetScales.delete(page)
+    pageRenderGenerations.set(page, (pageRenderGenerations.get(page) || 0) + 1)
   }
 
   function isRenderCancelledError(error: unknown) {
@@ -1670,8 +1769,12 @@ function usePdfRendering(
   function clearPdfRenderState() {
     pageRenderRafIds.forEach(id => cancelAnimationFrame(id))
     pageRenderRafIds.clear()
+    for (const page of pageRenderTasks.keys()) {
+      pageRenderGenerations.set(page, (pageRenderGenerations.get(page) || 0) + 1)
+    }
     pageRenderTasks.forEach(t => t.cancel())
     pageRenderTasks.clear()
+    pageRenderTargetScales.clear()
     pageCanvasElements.clear()
     pageLastRenderedScale.clear()
     pageRenderFailCount.clear()
@@ -1682,29 +1785,57 @@ function usePdfRendering(
     const doc = pdfDocumentRef.value
     const canvas = pageCanvasElements.get(page)
     if (!doc || !canvas) return
+    const desiredScale = zoom.pdfScale.value
     const lastRenderedScale = pageLastRenderedScale.get(page)
-    const isScaleChanged = lastRenderedScale !== zoom.pdfScale.value
     const canvasOk = canvas.width > 0 && canvas.height > 0
-    if (pageRenderTasks.has(page)) {
-      if (!isScaleChanged) return
-      const oldTask = pageRenderTasks.get(page)
-      oldTask?.cancel()
-      try { await oldTask?.promise } catch (e) {}
-      pageRenderTasks.delete(page)
-    } else {
-      if (!isScaleChanged && canvasOk) return
+    const existingTask = pageRenderTasks.get(page)
+    const existingTargetScale = pageRenderTargetScales.get(page)
+    if (existingTask) {
+      // 当前比例已有一轮在进行/排队：旧比例任务若未取消会由 generation 拦下，不重复开渲染。
+      if (existingTargetScale !== undefined && isRenderedScaleCurrent(existingTargetScale, desiredScale)) return
+    } else if (canvasOk && lastRenderedScale !== undefined && isRenderedScaleCurrent(lastRenderedScale, desiredScale)) {
+      return
     }
+
+    // 新请求立即接管该页；较早的异步 getPage/render 即使稍后完成，也不能再写 canvas 或比例状态。
+    const generation = (pageRenderGenerations.get(page) || 0) + 1
+    pageRenderGenerations.set(page, generation)
+    if (existingTask) {
+      existingTask.cancel()
+      try { await existingTask.promise } catch {}
+      if (pageRenderGenerations.get(page) !== generation) return
+      if (pageRenderTasks.get(page) === existingTask) {
+        pageRenderTasks.delete(page)
+        pageRenderTargetScales.delete(page)
+      }
+    }
+
+    let ownTask: { cancel: () => void; promise: Promise<any> } | null = null
+    let isCancelled = false
     try {
-      let isCancelled = false
-      const taskPlaceholder = { cancel: () => { isCancelled = true }, promise: Promise.resolve() }
-      pageRenderTasks.set(page, taskPlaceholder as any)
+      let cancelCurrentRender: (() => void) | null = null
+      const taskPlaceholder = {
+        cancel: () => { isCancelled = true; cancelCurrentRender?.() },
+        promise: Promise.resolve(),
+      }
+      ownTask = taskPlaceholder
+      pageRenderTasks.set(page, taskPlaceholder)
+      pageRenderTargetScales.set(page, desiredScale)
       const pdfPage = await doc.getPage(page)
-      if (isCancelled || !pdfDocumentRef.value || pdfDocumentRef.value !== doc) return
+      if (
+        isCancelled ||
+        pageRenderGenerations.get(page) !== generation ||
+        pageRenderTasks.get(page) !== taskPlaceholder ||
+        !pdfDocumentRef.value ||
+        pdfDocumentRef.value !== doc
+      ) return
+      // getPage 期间比例可能已变：不要拿新比例画旧请求，也不要写回旧尺寸。
+      if (!isRenderedScaleCurrent(zoom.pdfScale.value, desiredScale)) return
       const outputScale = window.devicePixelRatio || 1
-      const logicalViewport = pdfPage.getViewport({ scale: zoom.pdfScale.value })
+      const logicalViewport = pdfPage.getViewport({ scale: desiredScale })
       const cssWidth = Math.max(1, logicalViewport.width)
       const cssHeight = Math.max(1, logicalViewport.height)
-      const effectiveScale = Math.min(zoom.pdfScale.value * outputScale, MAX_PIXEL_SCALE)
+      const effectiveScale = Math.min(desiredScale * outputScale, MAX_PIXEL_SCALE)
       const viewport = pdfPage.getViewport({ scale: effectiveScale })
       const targetWidth = Math.max(1, Math.floor(viewport.width))
       const targetHeight = Math.max(1, Math.floor(viewport.height))
@@ -1713,14 +1844,26 @@ function usePdfRendering(
       canvas.style.width = `${cssWidth}px`
       canvas.style.height = `${cssHeight}px`
       const renderTask = pdfPage.render({ canvas, viewport, intent: 'print' })
+      ownTask = renderTask
+      cancelCurrentRender = () => renderTask.cancel()
       pageRenderTasks.set(page, renderTask)
       await renderTask.promise
-      if (pageRenderTasks.get(page) === renderTask) {
-        pageRenderTasks.delete(page)
-        pageLastRenderedScale.set(page, zoom.pdfScale.value)
-      }
-      requestAnimationFrame(() => measurement.measurePageElement(page))
-      const baseWidth = cssWidth / zoom.pdfScale.value
+      if (
+        isCancelled ||
+        pageRenderGenerations.get(page) !== generation ||
+        pageRenderTasks.get(page) !== renderTask
+      ) return
+      pageRenderTasks.delete(page)
+      pageRenderTargetScales.delete(page)
+      // 只有当前比例仍是本轮请求的比例，才把结果登记为“当前比例已渲染”。
+      if (!isRenderedScaleCurrent(zoom.pdfScale.value, desiredScale)) return
+      pageLastRenderedScale.set(page, desiredScale)
+      requestAnimationFrame(() => {
+        if (pageRenderGenerations.get(page) !== generation) return
+        if (!isRenderedScaleCurrent(zoom.pdfScale.value, desiredScale)) return
+        measurement.measurePageElement(page)
+      })
+      const baseWidth = cssWidth / desiredScale
       if (!zoom.intrinsicPdfPageWidth.value && baseWidth > 0) {
         zoom.intrinsicPdfPageWidth.value = baseWidth
         if (zoom.isFitToWindowMode.value) zoom.scheduleFitToWindowScale()
@@ -1730,8 +1873,11 @@ function usePdfRendering(
         zoom.scheduleFitToWindowScale()
       }
     } catch (error) {
-      cancelPageRenderTask(page)
-      if (isRenderCancelledError(error)) return
+      if (pageRenderTasks.get(page) === ownTask) {
+        pageRenderTasks.delete(page)
+        pageRenderTargetScales.delete(page)
+      }
+      if (isCancelled || isRenderCancelledError(error) || pageRenderGenerations.get(page) !== generation) return
       const failCount = (pageRenderFailCount.get(page) || 0) + 1
       pageRenderFailCount.set(page, failCount)
       console.warn(`[PDFViewer] Failed to render page ${page} (attempt ${failCount}):`, error)
@@ -1740,7 +1886,7 @@ function usePdfRendering(
       }
       if (failCount < 3) {
         setTimeout(() => {
-          if (pageCanvasElements.has(page)) scheduleRenderPage(page)
+          if (pageCanvasElements.has(page) && pageRenderGenerations.get(page) === generation) scheduleRenderPage(page)
         }, 200 * failCount)
       }
     }
@@ -1838,7 +1984,7 @@ function usePdfDocument(
           const page = await nextDocument.getPage(p)
           heights.push(page.getViewport({ scale: 1 }).height)
         }
-        if (heights.length) {
+        if (heights.length && pdfDocument.value === nextDocument && localPdfPageCount.value === count) {
           scroll.seedRealPageHeights(heights, zoom.pdfScale.value || 1)
         }
       } catch (e) {
@@ -2056,6 +2202,14 @@ const minPdfScale = MIN_SCALE
 const maxPdfScale = MAX_SCALE
 const pdfScale = zoom.pdfScale
 watch(pdfScale, hideHighlightTip)
+// 缩放稳定后再按当前比例做一遍实测兜底，并立即把虚拟总高与页起点同步到同一份 pageHeights。
+watch(isScaleTransitioning, (transitioning) => {
+  if (transitioning) return
+  void nextTick(() => {
+    measurement.remeasureRenderedPages()
+    scroll.syncVirtualContentHeight()
+  })
+})
 const pageInputWidth = computed(() => {
   const w = Math.max(32, String(activePdfPage.value).length * 10 + 12)
   return w
@@ -2135,7 +2289,7 @@ const visiblePdfPages = computed<VirtualPageMeta[]>(() => {
 })
 
 const getPdfPageStyle = (pageMeta: VirtualPageMeta) => {
-  const containerWidth = pdfScrollRef.value?.clientWidth || 0
+  const containerWidth = pdfViewportWidth.value
   const pageWidth = pageMeta.width || 0
   if (containerWidth > 0 && pageWidth > 0) {
     return {
@@ -2325,6 +2479,7 @@ function setupSplitPaneResizeObserver() {
   if (typeof ResizeObserver === 'undefined' || !splitPaneRef.value) return
   splitPaneResizeObserver.value?.disconnect()
   splitPaneResizeObserver.value = new ResizeObserver(() => {
+    pdfViewportWidth.value = pdfScrollRef.value?.clientWidth || 0
     if (zoom.isFitToWindowMode.value) zoom.scheduleFitToWindowScale()
   })
   splitPaneResizeObserver.value.observe(splitPaneRef.value)
@@ -2336,6 +2491,7 @@ onMounted(() => {
   zoom.watchFitMode()
   setupSplitPaneResizeObserver()
   nextTick(() => {
+    pdfViewportWidth.value = pdfScrollRef.value?.clientWidth || 0
     scroll.scheduleRenderedPageRangeUpdate()
     if (zoom.isFitToWindowMode.value) zoom.scheduleFitToWindowScale()
   })

@@ -36,9 +36,66 @@ export function clampPageToRange(page: number, range: number[]): number {
   return best
 }
 
-const MIN_PAGE_HEIGHT = 400
-const MAX_PAGE_HEIGHT = 6000
-const PAGE_WRAPPER_PADDING = 12
+/** 尚无任何实测时的初次估算下界；不是已经测得的短页的下限。 */
+export const PDF_MIN_ESTIMATED_PAGE_HEIGHT = 400
+export const PDF_MAX_ESTIMATED_PAGE_HEIGHT = 6000
+export const PDF_VERTICAL_PADDING = 24
+export const PDF_PAGE_GAP = 16
+
+/** canvas 的 CSS 高 → 虚拟布局里的页包装高；真实页面不被估算下界或额外留白抬高。 */
+export function measuredPageWrapperHeight(cssHeight: number): number {
+  const height = Number(cssHeight)
+  if (!Number.isFinite(height) || height <= 0) return 0
+  return Math.max(1, Math.round(height))
+}
+
+/**
+ * 已知页高随比例变化时的预测。真实页盒与 canvas 同高，
+ * 这样宽→窄不会残留旧比例的高度，也不会把真实短页抬回 MIN_PAGE_HEIGHT。
+ */
+export function scalePdfPageHeights(
+  pageHeights: Record<number, number>,
+  scaleRatio: number,
+): Record<number, number> {
+  const ratio = Number(scaleRatio)
+  if (!Number.isFinite(ratio) || ratio <= 0) return { ...pageHeights }
+  const scaled: Record<number, number> = {}
+  for (const [key, rawHeight] of Object.entries(pageHeights || {})) {
+    const page = Number(key)
+    const height = Number(rawHeight)
+    if (!Number.isFinite(page) || !Number.isFinite(height) || height <= 0) continue
+    // 预测值保留小数：连续缩放/往返时不能被每一步的取整误差累积成整页空白。
+    // 实际渲染完成后的测量值仍按真实 canvas 像素重写该页。
+    scaled[page] = Math.max(1, height * ratio)
+  }
+  return scaled
+}
+
+/** 与 PDF_Viewer 虚拟滚动相同的累加规则，供缩放/重测后的同步路径共用。 */
+export function computePdfPageLayout(
+  pageHeights: Record<number, number>,
+  pages: number[],
+  estimatedPageHeight: number,
+): { topByPage: number[]; totalHeight: number } {
+  const topByPage: number[] = []
+  const fallback = Number.isFinite(estimatedPageHeight) && estimatedPageHeight > 0
+    ? estimatedPageHeight
+    : PDF_MIN_ESTIMATED_PAGE_HEIGHT
+  let cursor = PDF_VERTICAL_PADDING
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index]
+    topByPage[page] = cursor
+    const height = Number(pageHeights?.[page])
+    cursor += Number.isFinite(height) && height > 0 ? height : fallback
+    if (index !== pages.length - 1) cursor += PDF_PAGE_GAP
+  }
+  return { topByPage, totalHeight: Math.max(1, cursor + PDF_VERTICAL_PADDING) }
+}
+
+/** 异步渲染完成时，只有渲染所用的比例仍是当前比例，才允许提交 canvas/实测。 */
+export function isRenderedScaleCurrent(renderScale: number, currentScale: number): boolean {
+  return Number.isFinite(renderScale) && Number.isFinite(currentScale) && Math.abs(renderScale - currentScale) < 0.001
+}
 
 /**
  * 用 pdf.js 预取的真实页高（scale=1 的 viewport 高度）生成虚拟滚动布局的种子高度：
@@ -56,12 +113,9 @@ export function computeSeededPageHeights(
     .filter((h) => h > 0)
   if (!values.length) return { pageHeights, estimated: 0 }
   values.forEach((h, idx) => {
-    pageHeights[idx + 1] = Math.max(MIN_PAGE_HEIGHT, Math.round(h * s + PAGE_WRAPPER_PADDING))
+    pageHeights[idx + 1] = measuredPageWrapperHeight(h * s)
   })
   const avgRaw = values.reduce((sum, h) => sum + h, 0) / values.length
-  const estimated = Math.max(
-    MIN_PAGE_HEIGHT,
-    Math.min(MAX_PAGE_HEIGHT, Math.round(avgRaw * s + PAGE_WRAPPER_PADDING)),
-  )
+  const estimated = Math.max(1, Math.min(PDF_MAX_ESTIMATED_PAGE_HEIGHT, Math.round(avgRaw * s)))
   return { pageHeights, estimated }
 }
