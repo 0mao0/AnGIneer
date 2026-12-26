@@ -130,14 +130,14 @@ flowchart LR
 | 仓库 | 版本 | 说明 |
 | :--- | :--- | :--- |
 | [AnGIneer](https://github.com/0mao0/AnGIneer) | `v0.3.1` | 主仓库（产品迭代基线） |
-| [angineer-docs-ui](https://github.com/0mao0/angineer-docs-ui) | `v0.3.7` | 知识库前端组件库（npm: @angineer/docs-ui） |
+| [angineer-docs-ui](https://github.com/0mao0/angineer-docs-ui) | `v0.3.8` | 知识库前端组件库（npm: @angineer/docs-ui） |
 | [angineer-aichat-ui](https://github.com/0mao0/angineer-aichat-ui) | `v0.2.7` | 对话前端组件库（npm: @angineer/aichat-ui） |
 | [angineer-smartree-ui](https://github.com/0mao0/angineer-smartree-ui) | `v0.1.4` | 通用树组件库 SmartTree（npm: @angineer/smartree） |
 | [angineer-table-ui](https://github.com/0mao0/angineer-table-ui) | `v0.1.4` | 通用表格组件库 DataTable（npm: @angineer/table-ui） |
 | [angineer-ai-inference](https://github.com/0mao0/angineer-ai-inference) | `v0.2.3` | Python AI 推理客户端库 |
 | [angineer-core](https://github.com/0mao0/angineer-core) | `v0.1.6` | Python 问答编排内核（Agent Harness：意图分级 / 工具调用 / 证据守卫；可选 `[server]` 壳） |
 | [angineer-tree-core](https://github.com/0mao0/angineer-tree-core) | `v0.1.0` | Python 树节点存储层（sqlite：CRUD / 移动重排 / 作用域隔离） |
-| [angineer-docs-core](https://github.com/0mao0/angineer-docs-core) | `v0.1.15` | Python 文档解析入库引擎（九阶段管线 + 五路检索 + 导出；可选 `[server]` 检索壳 / `[api]` 解析壳） |
+| [angineer-docs-core](https://github.com/0mao0/angineer-docs-core) | `v0.2.0` | Python 文档解析入库引擎（九阶段管线 + 五路检索 + 导出；可选 `[server]` 检索壳 / `[api]` 解析壳） |
 | [angineer-sop-core](https://github.com/0mao0/angineer-sop-core) | `v0.1.0` | Python SOP 编写库（加载 / 解析 / 校验 / 生成；执行器在 angineer-core） |
 
 ***

@@ -340,6 +340,10 @@ def _locate_digital_table(
     page: Any,
     node: Dict[str, Any],
     grid: Dict[str, Any],
+    *,
+    row_start: int = 0,
+    row_end: Optional[int] = None,
+    meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[Tuple[int, int], Dict[str, Any]]:
     """返回 {(row,col): {bbox,score,method}}；没有把握的行列不返回。"""
     node_bbox = node.get("bbox")
@@ -351,10 +355,14 @@ def _locate_digital_table(
     pdf_rows = _pdf_table_rows(table)
     if not pdf_rows:
         return {}
+    rows_count = int(grid["rows_count"])
+    start = max(0, int(row_start))
+    stop = rows_count if row_end is None else min(rows_count, max(start, int(row_end)))
     canonical_rows: List[Dict[str, Any]] = []
-    for row_index in range(int(grid["rows_count"])):
+    for row_index in range(start, stop):
         row_cells = [cell for cell in grid["cells"] if int(cell["row"]) == row_index]
         canonical_rows.append({
+            "row": row_index,
             "cells": row_cells,
             # rowspan 的文字只在其起始行参与一次，避免重复消耗真实行。
             "tokens": [
@@ -365,6 +373,11 @@ def _locate_digital_table(
             ],
         })
     matches, _ = _align_rows(canonical_rows, pdf_rows)
+    if meta is not None:
+        meta["matched_rows"] = len(matches)
+        meta["row_limit"] = (
+            int(canonical_rows[max(matches)]["row"]) + 1 if matches else start
+        )
     located: Dict[Tuple[int, int], Dict[str, Any]] = {}
     for row_index, (pdf_start, pdf_take, row_score) in matches.items():
         row_cells = canonical_rows[row_index]["cells"]
@@ -411,7 +424,9 @@ def _locate_digital_table(
             table_words,
             page_width=float(page.rect.width),
             page_height=float(page.rect.height),
-            canonical_cells=grid["cells"],
+            canonical_cells=[
+                cell for cell in grid["cells"] if start <= int(cell["row"]) < stop
+            ],
             occupied_boxes=[hit["bbox"] for hit in located.values()],
             positioned_keys=list(located),
         ))
@@ -425,7 +440,7 @@ def _locate_digital_table(
 
 @dataclass(frozen=True)
 class TableCellOcrConfig:
-    enabled: bool = False
+    enabled: bool = True
     base_url: str = "http://127.0.0.1:8302"
     timeout_seconds: float = 600.0
 
@@ -434,7 +449,7 @@ class TableCellOcrConfig:
         source = os.environ if env is None else env
         raw_enabled = str(source.get("DOCS_TABLE_OCR_ENABLED", "")).strip().lower()
         if raw_enabled not in _TRUTHY | _FALSY:
-            logger.warning("未识别的 DOCS_TABLE_OCR_ENABLED=%r，按关闭处理", raw_enabled)
+            logger.warning("未识别的 DOCS_TABLE_OCR_ENABLED=%r，按默认开启处理", raw_enabled)
         try:
             timeout = float(source.get("DOCS_TABLE_OCR_TIMEOUT", "600"))
             if not math.isfinite(timeout) or timeout <= 0:
@@ -442,7 +457,9 @@ class TableCellOcrConfig:
         except (TypeError, ValueError):
             timeout = 600.0
         return cls(
-            enabled=raw_enabled in _TRUTHY,
+            # 转曲 PDF 的表格定位是产品的默认能力，不要求调用方知道 OCR 特参。
+            # 仅显式配置 false/0/no/off 时关闭，供没有 OCR 服务或排障时受控降级。
+            enabled=raw_enabled not in {"0", "false", "no", "off"},
             base_url=str(source.get("DOCS_TABLE_OCR_URL", "http://127.0.0.1:8302")).strip()
             or "http://127.0.0.1:8302",
             timeout_seconds=timeout,
@@ -450,7 +467,7 @@ class TableCellOcrConfig:
 
 
 class PaddleCellOcr:
-    """按页取 PaddleOCR 行盒；默认关闭，输入只在本机配置的服务处理。"""
+    """按页取 PaddleOCR 行盒；默认开启，输入只在本机配置的服务处理。"""
 
     def __init__(self, config: TableCellOcrConfig, *, cache_dir: Optional[Path] = None) -> None:
         self.config = config
@@ -739,9 +756,17 @@ def _locate_ocr_table(
     node: Dict[str, Any],
     grid: Dict[str, Any],
     lines: Sequence[Dict[str, Any]],
+    *,
+    row_start: int = 0,
+    row_end: Optional[int] = None,
 ) -> Dict[Tuple[int, int], Dict[str, Any]]:
+    row_numbers = [
+        row_index
+        for row_index in range(int(grid["rows_count"]))
+        if row_index >= row_start and (row_end is None or row_index < row_end)
+    ]
     canonical_rows: List[Dict[str, Any]] = []
-    for row_index in range(int(grid["rows_count"])):
+    for row_index in row_numbers:
         row_cells = [cell for cell in grid["cells"] if int(cell["row"]) == row_index]
         canonical_rows.append({
             "cells": row_cells,
@@ -754,8 +779,9 @@ def _locate_ocr_table(
         })
     matches, _ = _align_ocr_rows(canonical_rows, lines)
     located: Dict[Tuple[int, int], Dict[str, Any]] = {}
-    for row_index, (line_start, line_take, row_score) in matches.items():
-        nonempty = [cell for cell in canonical_rows[row_index]["cells"] if cell.get("text", "").strip()]
+    for local_row_index, (line_start, line_take, row_score) in matches.items():
+        row_index = row_numbers[local_row_index]
+        nonempty = [cell for cell in canonical_rows[local_row_index]["cells"] if cell.get("text", "").strip()]
         if not nonempty:
             continue
         prepared = [dict(cell, tokens=_tokens(cell["text"])) for cell in nonempty]
@@ -780,6 +806,78 @@ def _locate_ocr_table(
 # ---------------------------------------------------------------------------
 
 
+def _vector_raster_rule_rects(page: Any) -> List[List[float]]:
+    """从页面实际渲染出的横竖规则线恢复真实闭合格。
+
+    部分转曲 PDF 的 ``get_drawings()`` 只保留单元格边框的若干条，单靠这些
+    填充条做连通域会把左边的开放区域整个漏掉。渲染后的页面仍包含完整的
+    视觉规则线：用长横/长竖核只保留直线，再在补集上取被规则线围住的区域。
+    得到的仍是页面实际画出的闭合框，不做按文字长度估算，也不会补画缺失线。
+    """
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+    except Exception:
+        return []
+    try:
+        page_rect = page.rect
+        width_pt, height_pt = float(page_rect.width), float(page_rect.height)
+        if not (20 <= width_pt <= 10000 and 20 <= height_pt <= 10000):
+            return []
+        scale = 4
+        pixmap = page.get_pixmap(
+            matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False,
+        )
+        gray = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width)
+        # 120dpi 渲染下文字笔画短，表格横竖线贯穿至少一个单元格（12pt / 6pt）。
+        binary = (gray < 225).astype(np.uint8) * 255
+        horizontal = cv2.morphologyEx(
+            binary, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (48, 1)),
+        )
+        vertical = cv2.morphologyEx(
+            binary, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, 24)),
+        )
+        # 抗锯齿线交点在亚像素处可能留一两个像素的缝；微膨胀只闭合交点，
+        # 不延长线段，不连接本来没有规则线的地方。
+        rules = cv2.dilate(cv2.bitwise_or(horizontal, vertical), np.ones((3, 3), np.uint8))
+        count, _, stats, _ = cv2.connectedComponentsWithStats((rules == 0).astype(np.uint8), 4)
+        candidates: List[List[int]] = []
+        for index in range(1, count):
+            x, y, width, height, area = map(int, stats[index])
+            if (
+                area < 1200
+                or x <= 0
+                or y <= 0
+                or x + width >= pixmap.width
+                or y + height >= pixmap.height
+                or width < 55
+                or height < 20
+            ):
+                continue
+            candidates.append([x, y, width, height])
+        result: List[List[float]] = []
+        for x, y, width, height in candidates:
+            # 表格外的大白底与格内区域隔着规则线，不会被连通域合在一起；
+            # 同一边框的厚度可能产生包住内格的“回”形窄缝，只留更内层的格。
+            if any(
+                bx >= x and by >= y and bx + bw <= x + width and by + bh <= y + height
+                and bw < width and bh < height
+                for bx, by, bw, bh in candidates
+                if (bx, by, bw, bh) != (x, y, width, height)
+            ):
+                continue
+            result.append([
+                round(x / pixmap.width, 6),
+                round(y / pixmap.height, 6),
+                round((x + width) / pixmap.width, 6),
+                round((y + height) / pixmap.height, 6),
+            ])
+        return sorted(result, key=lambda rect: (rect[1], rect[0]))
+    except Exception as exc:
+        logger.debug("转曲页规则线栅格恢复失败: %s", exc)
+        return []
+
+
 def _vector_rule_rects(page: Any) -> List[List[float]]:
     """从 fill-only 矢量轮廓的细长填充条恢复闭合的物理单元格。
 
@@ -787,6 +885,9 @@ def _vector_rule_rects(page: Any) -> List[List[float]]:
     这是 PDF 绘制的真实规则线所形成的闭合区域，不是按文字长度估算的框。
     仅接受轴对齐的细长规则条；没有 OpenCV/numpy 时明确降级为空列表。
     """
+    raster_rects = _vector_raster_rule_rects(page)
+    if raster_rects:
+        return raster_rects
     try:
         import cv2  # type: ignore
         import numpy as np  # type: ignore
@@ -917,6 +1018,54 @@ def _vector_row_bands(
     return bands
 
 
+def _anchor_vector_rects(
+    rects: Sequence[Sequence[float]],
+    anchors: Optional[Dict[Tuple[int, int], Dict[str, Any]]],
+    *,
+    tolerance: float = 0.004,
+) -> Dict[Tuple[int, int], List[float]]:
+    """把已由完整 OCR 行证明的锚点格吸附到包含它的真实闭合格。
+
+    并排子表可能有不同的行基线，同一个规范行会同时使用左右两个物理带；
+    此时不能把一条物理带里的矩形按序号硬套给整条规范行。OCR 锚点已经由
+    整行文字和完整字频独立证明，可用来确定它实际所在的闭合格。
+    """
+    matched: Dict[Tuple[int, int], List[float]] = {}
+    claims: Dict[Tuple[float, ...], List[Tuple[int, int]]] = {}
+    if not anchors:
+        return matched
+    ordered = [list(rect) for rect in rects if _is_box(rect)]
+    for key, anchor in anchors.items():
+        anchor_box = anchor.get("bbox") if isinstance(anchor, dict) else None
+        if not _is_box(anchor_box):
+            continue
+        x = (float(anchor_box[0]) + float(anchor_box[2])) / 2
+        y = (float(anchor_box[1]) + float(anchor_box[3])) / 2
+        containing = [
+            rect for rect in ordered
+            if float(rect[0]) - tolerance <= x <= float(rect[2]) + tolerance
+            and float(rect[1]) - tolerance <= y <= float(rect[3]) + tolerance
+        ]
+        if not containing:
+            continue
+        # 正常闭合格互不包含；万一出现嵌套，取面积最小的那个。
+        chosen = min(
+            containing,
+            key=lambda rect: (float(rect[2]) - float(rect[0])) * (float(rect[3]) - float(rect[1])),
+        )
+        matched[key] = chosen
+        claims.setdefault(tuple(float(value) for value in chosen), []).append(key)
+    # 闭合线检测偶尔会漏掉一条内部竖线，把相邻两格合并成一个大矩形。
+    # 多个独立 OCR 锚点同时落在同一个矩形里时无法判断它究竟对应哪一格；
+    # 此时不能给每个锚点都写上同一个框（既重复又一错一），退回各自的
+    # 真实 OCR 行盒，让候选矩形保持未分配。
+    ambiguous = {tuple(float(value) for value in rect) for rect, owners in claims.items() if len(owners) > 1}
+    return {
+        key: rect for key, rect in matched.items()
+        if tuple(float(value) for value in rect) not in ambiguous
+    }
+
+
 def _align_vector_rows(
     canonical_rows: Sequence[Dict[str, Any]],
     bands: Sequence[Dict[str, Any]],
@@ -983,6 +1132,9 @@ def _locate_vector_outline_table(
     grid: Dict[str, Any],
     page: Any,
     lines: Sequence[Dict[str, Any]],
+    *,
+    row_start: int = 0,
+    ocr_anchors: Optional[Dict[Tuple[int, int], Dict[str, Any]]] = None,
 ) -> Tuple[Dict[Tuple[int, int], Dict[str, Any]], Dict[str, Any]]:
     """用真实矢量闭合线框定位规范格。
 
@@ -1033,7 +1185,16 @@ def _locate_vector_outline_table(
             ],
         }
         for row in sorted(cells_by_row)
+        if row >= row_start
     ]
+    if not canonical_rows:
+        return located, {
+            "physical_cells": physical_count,
+            "logical_row_limit": row_start,
+            "matched_cells": 0,
+            "physical_bands": len(bands),
+            "matched_bands": 0,
+        }
     matches, row_limit = _align_vector_rows(canonical_rows, bands)
     matched_bands = 0
     for row_index, (band_index, row_score) in matches.items():
@@ -1046,8 +1207,55 @@ def _locate_vector_outline_table(
         elif len(cells) == len(boxes):
             mapped.extend(zip(cells, boxes))
         else:
-            # 物理行对了，但逻辑格切分和真实闭合格不能一一解释；不冒猜。
-            continue
+            # 一张物理行里并排画了两组小表（如 Tender Fee / EMD），或
+            # 左侧带纵跨多行的表头。此时这条物理行只能解释规范行的一段
+            # 连续后缀，不能解释整行。OCR 已单独定位的格是可靠锚点：
+            # 只接受一个与所有锚点中心都吻合的唯一连续切片；没有锚点或
+            # 有两个同样合理的切片时仍不冒猜。
+            box_count = len(boxes)
+            candidates: List[Tuple[int, int]] = []
+            for start in range(0, len(cells) - box_count + 1):
+                subset = cells[start:start + box_count]
+                outside = cells[:start] + cells[start + box_count:]
+                hits = 0
+                valid = True
+                for cell, box in zip(subset, boxes):
+                    anchor = (ocr_anchors or {}).get((int(cell["row"]), int(cell["col"])))
+                    anchor_box = anchor.get("bbox") if isinstance(anchor, dict) else None
+                    if not _is_box(anchor_box):
+                        continue
+                    x = (float(anchor_box[0]) + float(anchor_box[2])) / 2
+                    y = (float(anchor_box[1]) + float(anchor_box[3])) / 2
+                    if (
+                        float(box[0]) - 0.002 <= x <= float(box[2]) + 0.002
+                        and float(box[1]) - 0.002 <= y <= float(box[3]) + 0.002
+                    ):
+                        hits += 1
+                    else:
+                        valid = False
+                        break
+                if not valid:
+                    continue
+                for cell in outside:
+                    anchor = (ocr_anchors or {}).get((int(cell["row"]), int(cell["col"])))
+                    anchor_box = anchor.get("bbox") if isinstance(anchor, dict) else None
+                    if not _is_box(anchor_box):
+                        continue
+                    x = (float(anchor_box[0]) + float(anchor_box[2])) / 2
+                    y = (float(anchor_box[1]) + float(anchor_box[3])) / 2
+                    if any(
+                        float(box[0]) - 0.002 <= x <= float(box[2]) + 0.002
+                        and float(box[1]) - 0.002 <= y <= float(box[3]) + 0.002
+                        for box in boxes
+                    ):
+                        valid = False
+                        break
+                if valid and hits > 0:
+                    candidates.append((start, hits))
+            if len(candidates) != 1:
+                continue
+            start, _hits = candidates[0]
+            mapped.extend(zip(cells[start:start + box_count], boxes))
         matched_bands += 1
         for cell, box in mapped:
             located[(int(cell["row"]), int(cell["col"]))] = {
@@ -1056,9 +1264,90 @@ def _locate_vector_outline_table(
                 "confidence": round(row_score, 3),
                 "method": "vector_cell",
             }
+    # 同一水平带有两组物理闭合格时（Tender Fee / EMD），DP 只能把规范行
+    # 绑定到其中一组，另一组成为未使用 band。另有纵向贯穿多行的首列
+    # （如 NIT Document）不属于上面按基线分组得到的某一普通行。对这两类
+    # 残余闭合格，只做“整组文字 + 规范 colspan 分区完全相等”的唯一匹配：
+    # 一个未使用 band 的全部 OCR token 必须恰好等于同一规范行尚未定位
+    # 单元格的 token 多重集，并且该行这些格的 colspan 总量恰好等于闭合格
+    # 数量。这样 Tender Fee 的 1+2 列可按真实三格分区，纵跨首列也可恢复
+    # 完整高度；任何缺字、多字或存在第二个候选的 band 都跳过。
+    used_bands = {value[0] for value in matches.values()}
+    pending_cells = {
+        int(row["row"]): [
+            cell for cell in row["cells"]
+            if str(cell.get("text") or "").strip()
+            and (int(cell["row"]), int(cell["col"])) not in located
+        ]
+        for row in canonical_rows
+    }
+    pending_cells = {row: cells for row, cells in pending_cells.items() if cells}
+    for band_index, band in enumerate(bands):
+        if band_index in used_bands or not band["boxes"]:
+            continue
+        band_tokens = Counter(band["tokens"])
+        if not band_tokens:
+            continue
+        candidates: List[Tuple[int, List[Dict[str, Any]]]] = []
+        for row_number, pending in pending_cells.items():
+            if not pending:
+                continue
+            if sum(max(1, int(cell.get("colspan") or 1)) for cell in pending) != len(band["boxes"]):
+                continue
+            if Counter(
+                token for cell in pending for token in _tokens(cell.get("text"))
+            ) == band_tokens:
+                candidates.append((row_number, pending))
+        if len(candidates) != 1:
+            continue
+        row_number, pending = candidates[0]
+        cursor = 0
+        allocations: List[Tuple[Dict[str, Any], Sequence[float]]] = []
+        for cell in pending:
+            span = max(1, int(cell.get("colspan") or 1))
+            part = band["boxes"][cursor:cursor + span]
+            cursor += span
+            allocations.append((cell, _union(part) if span > 1 else part[0]))
+        if cursor != len(band["boxes"]):
+            continue
+        for cell, box in allocations:
+            located[(int(cell["row"]), int(cell["col"]))] = {
+                "bbox": [round(float(value), 6) for value in box],
+                "score": 1.0,
+                "confidence": 1.0,
+                "method": "vector_cell",
+            }
+        pending_cells[row_number] = []
+        used_bands.add(band_index)
+    # OCR 完整行证据优先于形状猜测：有锚点的格必须落在锚点中心所在的真实
+    # 闭合格里。尤其当同一规范行横跨左右两张行基线不同的子表时，按物理带
+    # 序号 zip 可能把左表的小格整体错配到右表；锚点吸附同时修正 bbox 和
+    # method（使用真实物理整格的矩形，而不是只覆盖文字墨迹的行盒）。
+    # 找不到唯一闭合格的锚点仍由调用方的严格 OCR 路径保留；这里明确移除
+    # 形状推导的候选，避免向量结果覆盖正确锚点。
+    anchored_rects = _anchor_vector_rects(rects, ocr_anchors)
+    for key in (ocr_anchors or {}):
+        rect = anchored_rects.get(key)
+        if rect is None:
+            located.pop(key, None)
+            continue
+        anchor = ocr_anchors[key]
+        located[key] = {
+            "bbox": [round(float(value), 6) for value in rect],
+            "score": round(float(anchor.get("score", 1.0)), 3),
+            "confidence": round(float(anchor.get("confidence", 1.0)), 3),
+            "method": "vector_cell",
+        }
+    # 返回绝对行号（不含），而不是切片下标：跨页续接时调用方据此推进
+    # 尚未定位的规范行游标；首屏从第 0 行开始与旧行为一致。
+    absolute_row_limit = (
+        int(canonical_rows[row_limit]["row"])
+        if row_limit < len(canonical_rows)
+        else max(int(canonical_rows[-1]["row"]) + 1, row_start)
+    )
     return located, {
         "physical_cells": physical_count,
-        "logical_row_limit": row_limit,
+        "logical_row_limit": absolute_row_limit,
         "matched_cells": len(located),
         "physical_bands": len(bands),
         "matched_bands": matched_bands,
@@ -1142,11 +1431,42 @@ def locate_graph_nodes_table_cells(
             page = document[page_index]
             located: Dict[Tuple[int, int], Dict[str, Any]] = {}
             _vector_meta: Dict[str, Any] = {}
+            _digital_meta: Dict[str, Any] = {}
             source = TABLE_CELLS_SOURCE_UNPOSITIONED
             if page_text_cache[page_index]:
-                located = _locate_digital_table(page, node, grid)
+                located = _locate_digital_table(page, node, grid, meta=_digital_meta)
                 if located:
                     source = TABLE_CELLS_SOURCE_PDF
+                    # PyMuPDF 在同一逻辑表跨页时只返回当前页行列。若 MinerU
+                    # 把后续页并入同一个规范节点，则只对尚未对齐的规范行
+                    # 后缀继续读取后面真实文本页的 fitz 单元格。
+                    continuation = int(_digital_meta.get("row_limit") or 0)
+                    max_grid_row = max(
+                        (int(cell["row"]) for cell in grid["cells"]),
+                        default=-1,
+                    )
+                    next_page = page_index + 1
+                    while continuation <= max_grid_row and next_page < len(document):
+                        if next_page not in page_text_cache:
+                            page_text_cache[next_page] = _page_text_words(document[next_page]) > 5
+                        if not page_text_cache[next_page]:
+                            break
+                        _continuation_meta: Dict[str, Any] = {}
+                        continuation_cells = _locate_digital_table(
+                            document[next_page],
+                            node,
+                            grid,
+                            row_start=continuation,
+                            meta=_continuation_meta,
+                        )
+                        next_limit = int(_continuation_meta.get("row_limit") or continuation)
+                        if not continuation_cells or next_limit <= continuation:
+                            break
+                        for hit in continuation_cells.values():
+                            hit["page_idx"] = next_page
+                        located.update(continuation_cells)
+                        continuation = next_limit
+                        next_page += 1
             # 图片页（以及数字页 fitz 完全匹配失败时）才请求 OCR；行盒按页缓存。
             if not located and ocr_client is not None and ocr_client.config.enabled and _is_box(node.get("bbox")):
                 try:
@@ -1164,8 +1484,10 @@ def locate_graph_nodes_table_cells(
                     lines = _ocr_lines_for_node(all_lines, page_tables[page_index], node)
                     # 转曲页没有文本层，find_tables() 也找不到由填充条组成的规则线。
                     # 先恢复真实闭合矢量格，再沿用 OCR 行做严格文字证据匹配。
-                    vector_located, _vector_meta = _locate_vector_outline_table(node, grid, page, lines)
                     ocr_located = _locate_ocr_table(node, grid, lines)
+                    vector_located, _vector_meta = _locate_vector_outline_table(
+                        node, grid, page, lines, ocr_anchors=ocr_located
+                    )
                     # 矢量闭合格优先（框来自表格线）；没有闭合格证据的规范格仍可
                     # 沿用原有严格行盒路径，二者均为一对一，不互相覆盖。
                     located = dict(ocr_located)
@@ -1177,6 +1499,84 @@ def locate_graph_nodes_table_cells(
                         located = {key: value for key, value in located.items() if key[0] < row_limit}
                     if vector_located:
                         source = TABLE_CELLS_SOURCE_VECTOR
+                        # MinerU 偶尔把跨页的同一张长表合进一个 node（例如
+                        # doc-paradip:15:1 覆盖物理页16–18）。首屏定位到
+                        # row_limit 后，只对**尚未处理的规范行后缀**继续在后续
+                        # 真实页上按同一矢量闭合格/OCR证据对齐；每个命中的
+                        # cell 带自己的 page_idx，不把后页坐标冒充成本页。
+                        # 后缀对齐避免同模板行（NA/日期重复）回跳到前页副本。
+                        continuation = int(row_limit)
+                        max_row = max((int(cell["row"]) for cell in grid["cells"]), default=-1)
+                        next_page = page_index + 1
+                        if vector_located and continuation <= max_row:
+                            while next_page < len(document):
+                                if next_page not in page_lines_cache:
+                                    page_lines_cache[next_page] = ocr_client.lines_for_page(
+                                        document, Path(str(pdf_path)), next_page
+                                    )
+                                    stats["ocr_pages"] += 1
+                                cont_all_lines = page_lines_cache[next_page] or []
+                                cont_lines = _ocr_lines_for_node(cont_all_lines, [node], node)
+                                cont_vec, cont_meta = _locate_vector_outline_table(
+                                    node, grid, document[next_page], cont_lines, row_start=continuation
+                                )
+                                if not cont_vec:
+                                    # 极少数表尾（如 Created By/Designation）继续到
+                                    # 下一页顶部，但 MinerU 的原始 node bbox 仍停在
+                                    # 上一页底部。对此只在下页顶部、且整个剩余后缀
+                                    # 都能由该页真实 OCR 行完整覆盖时接受续接。
+                                    remaining_rows = range(continuation, max_row + 1)
+                                    expected = {
+                                        (int(cell["row"]), int(cell["col"]))
+                                        for cell in grid["cells"]
+                                        if int(cell["row"]) in remaining_rows
+                                        and str(cell.get("text") or "").strip()
+                                    }
+                                    top_ocr = _locate_ocr_table(
+                                        node, grid, cont_all_lines,
+                                        row_start=continuation, row_end=max_row + 1,
+                                    )
+                                    top_ocr = {
+                                        key: value for key, value in top_ocr.items()
+                                        if float(value["bbox"][3]) <= 0.15
+                                    }
+                                    original_bbox = node.get("bbox") if isinstance(node, dict) else None
+                                    if (
+                                        expected
+                                        and expected.issubset(top_ocr)
+                                        and _is_box(original_bbox)
+                                        and float(original_bbox[3]) >= 0.85
+                                    ):
+                                        for value in top_ocr.values():
+                                            value["page_idx"] = next_page
+                                        # 只取剩余规范行需要的格；一个多余的相邻
+                                        # 文本格不应把尾巴带进这张表。
+                                        located.update({
+                                            key: value for key, value in top_ocr.items()
+                                            if key in expected
+                                        })
+                                        continuation = max_row + 1
+                                        _vector_meta["logical_row_limit"] = continuation
+                                    break
+                                cont_end = int(cont_meta.get("logical_row_limit") or continuation)
+                                if cont_end <= continuation:
+                                    break
+                                cont_located = _locate_ocr_table(
+                                    node, grid, cont_lines, row_start=continuation, row_end=cont_end
+                                )
+                                cont = {
+                                    key: value for key, value in cont_located.items()
+                                    if continuation <= key[0] < cont_end
+                                }
+                                cont.update(cont_vec)
+                                for value in cont.values():
+                                    value["page_idx"] = next_page
+                                located.update(cont)
+                                continuation = cont_end
+                                _vector_meta["logical_row_limit"] = continuation
+                                if continuation > max_row:
+                                    break
+                                next_page += 1
                     elif ocr_located:
                         source = TABLE_CELLS_SOURCE_OCR
                 except Exception as exc:
@@ -1186,16 +1586,16 @@ def locate_graph_nodes_table_cells(
             for canonical in sorted(grid["cells"], key=lambda c: (int(c["row"]), int(c["col"]))):
                 row, col = int(canonical["row"]), int(canonical["col"])
                 text = str(canonical.get("text") or "")
+                hit = located.get((row, col))
                 cell: Dict[str, Any] = {
                     "row": row,
                     "col": col,
                     "rowspan": int(canonical.get("rowspan") or 1),
                     "colspan": int(canonical.get("colspan") or 1),
-                    "page_idx": page_index,
+                    "page_idx": int(hit.get("page_idx", page_index)) if hit is not None else page_index,
                     "bbox": None,
                     "text": text,
                 }
-                hit = located.get((row, col))
                 if hit is not None:
                     cell["bbox"] = hit["bbox"]
                     cell["position_status"] = "positioned"

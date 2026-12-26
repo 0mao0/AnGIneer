@@ -457,3 +457,315 @@ def test_vector_semiglobal_alignment_prefers_earlier_physical_copy(monkeypatch) 
     # 后面的规范重复行不属于本页，不能反过来抢占更早的行。
     assert result[(0, 0)]["bbox"] == rects[0]
     assert result[(1, 0)]["bbox"] == rects[1]
+
+
+def test_ocr_config_is_enabled_by_default_and_can_be_disabled_explicitly() -> None:
+    assert locator.TableCellOcrConfig.from_env({}).enabled is True
+    assert locator.TableCellOcrConfig.from_env({"DOCS_TABLE_OCR_ENABLED": "true"}).enabled is True
+    for value in ("0", "false", "NO", " off "):
+        config = locator.TableCellOcrConfig.from_env({"DOCS_TABLE_OCR_ENABLED": value})
+        assert config.enabled is False
+
+
+def test_ocr_suffix_alignment_does_not_let_later_duplicate_consume_heading(monkeypatch) -> None:
+    grid = locator.parse_table_grid(
+        "<table><tr><td>Alpha</td></tr><tr><td>Beta</td></tr>"
+        "<tr><td>Details Before Corrigendum</td></tr><tr><td>Gamma</td></tr>"
+        "<tr><td>Details Before Corrigendum</td></tr></table>"
+    )
+    heading = _line("Details Before Corrigendum", [0.1, 0.3, 0.3, 0.32])
+    gamma = _line("Gamma", [0.1, 0.4, 0.2, 0.42])
+
+    result = locator._locate_ocr_table(
+        {"bbox": [0, 0, 1, 1]}, grid, [heading, gamma], row_start=2, row_end=4
+    )
+
+    assert set(result) == {(2, 0), (3, 0)}
+    assert result[(2, 0)]["method"] == "ocr_row"
+    assert result[(2, 0)]["bbox"] == heading["box"]
+
+
+def _row_grid_html(rows: list[list[str]]) -> str:
+    return "<table>" + "".join(
+        "<tr>" + "".join(f"<td>{text}</td>" for text in row) + "</tr>"
+        for row in rows
+    ) + "</table>"
+
+
+def test_vector_outline_cross_page_suffix_keeps_real_cell_pages(monkeypatch, tmp_path) -> None:
+    class FakeDocument:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, index: int) -> str:
+            return f"page-{index}"
+
+        def close(self) -> None:
+            return None
+
+    class FakeOcr:
+        config = type("Config", (), {"enabled": True})()
+
+        def lines_for_page(self, document, pdf_path, page_idx: int):
+            return lines_by_page[page_idx]
+
+    rows = [
+        ["Alpha", "Bravo"],
+        ["Charlie", "Delta"],
+        ["Echo", "Foxtrot"],
+        ["Golf", "Hotel"],
+    ]
+    node = {
+        "id": "doc:0:1",
+        "block_type": "table",
+        "page_idx": 0,
+        "bbox": [0.05, 0.05, 0.95, 0.95],
+        "table_html": _row_grid_html(rows),
+    }
+    rects_by_page = {
+        "page-0": [
+            [0.10, 0.10, 0.30, 0.15],
+            [0.30, 0.10, 0.60, 0.15],
+            [0.10, 0.20, 0.30, 0.25],
+            [0.30, 0.20, 0.60, 0.25],
+        ],
+        "page-1": [
+            [0.10, 0.30, 0.30, 0.35],
+            [0.30, 0.30, 0.60, 0.35],
+            [0.10, 0.40, 0.30, 0.45],
+            [0.30, 0.40, 0.60, 0.45],
+        ],
+    }
+    lines_by_page = {
+        0: [
+            _line("Alpha", [0.11, 0.11, 0.15, 0.14]),
+            _line("Bravo", [0.31, 0.11, 0.35, 0.14]),
+            _line("Charlie", [0.11, 0.21, 0.15, 0.24]),
+            _line("Delta", [0.31, 0.21, 0.35, 0.24]),
+        ],
+        1: [
+            _line("Echo", [0.11, 0.31, 0.15, 0.34]),
+            _line("Foxtrot", [0.31, 0.31, 0.35, 0.34]),
+            _line("Golf", [0.11, 0.41, 0.15, 0.44]),
+            _line("Hotel", [0.31, 0.41, 0.35, 0.44]),
+        ],
+    }
+    monkeypatch.setattr(locator.fitz, "open", lambda path: FakeDocument())
+    monkeypatch.setattr(locator, "_page_text_words", lambda page: 0)
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects_by_page[page])
+    pdf_path = tmp_path / "fake.pdf"
+    pdf_path.write_bytes(b"fake")
+
+    updated, stats = locator.locate_graph_nodes_table_cells(
+        [node], pdf_path=str(pdf_path), ocr_client=FakeOcr()
+    )
+
+    cells = updated[0]["table_cells"]
+    assert [cell["page_idx"] for cell in cells] == [0, 0, 0, 0, 1, 1, 1, 1]
+    assert all(cell["position_method"] == "vector_cell" for cell in cells)
+    assert [cell["bbox"] for cell in cells] == (
+        rects_by_page["page-0"] + rects_by_page["page-1"]
+    )
+    assert updated[0]["table_cells_physical_row_limit"] == 4
+    assert updated[0]["table_cells_source"] == "vector"
+    assert stats["positioned_nonempty_cells"] == 8
+    assert stats["ocr_pages"] == 2
+
+
+def test_vector_raster_rules_restore_closed_cells_including_narrow_column() -> None:
+    """转曲页要从实际渲染的规则线恢复闭合格，不能漏掉较窄的 S.No 列。"""
+    import fitz
+
+    document = fitz.open()
+    page = document.new_page(width=300, height=120)
+    for y in (20, 40, 60, 80, 100):
+        page.draw_line((20, y), (280, y), color=(0, 0, 0), width=1)
+    # 第一列仅 18pt，4 倍栅格化后约 72px；旧的 80px 宽度门槛会漏掉它。
+    for x in (20, 38, 100, 220, 280):
+        page.draw_line((x, 20), (x, 100), color=(0, 0, 0), width=1)
+
+    rects = locator._vector_raster_rule_rects(page)
+
+    # 4 行 × 4 列：每行有一个窄格；所有框都来自页面真实画出的线。
+    assert len(rects) == 16
+    assert all(0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1 for box in rects)
+    assert min(box[2] - box[0] for box in rects) < 0.07
+    first_row = sorted(box for box in rects if box[1] < 0.2)
+    assert len(first_row) == 4
+    assert first_row == sorted(first_row, key=lambda box: box[0])
+
+
+def test_vector_raster_rules_take_priority_over_incomplete_drawing_outlines(monkeypatch) -> None:
+    raster = [[0.1, 0.2, 0.4, 0.25]]
+    monkeypatch.setattr(locator, "_vector_raster_rule_rects", lambda page: raster)
+
+    assert locator._vector_rule_rects(object()) == raster
+
+
+def test_vector_anchor_resolves_one_contiguous_slice_of_a_packed_row(monkeypatch) -> None:
+    """同高带内并排两组小表时，OCR 锚点只允许一个连续切片，不能任意切。"""
+    rects = [
+        [0.10, 0.10, 0.25, 0.15],
+        [0.25, 0.10, 0.45, 0.15],
+        [0.45, 0.10, 0.70, 0.15],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [_cell(text, col) for col, text in enumerate(["Alpha", "Bravo", "Charlie", "Delta"])]}
+    lines = [
+        _line("Bravo", [0.11, 0.11, 0.20, 0.13]),
+        _line("Charlie", [0.27, 0.11, 0.40, 0.13]),
+        _line("Delta", [0.47, 0.11, 0.65, 0.13]),
+    ]
+    # Charlie 的独立 OCR 行盒中心落在第二个物理闭合格内，只支持切片 [Bravo, Charlie, Delta]。
+    anchors = {(0, 2): {"bbox": [0.27, 0.11, 0.40, 0.13], "method": "ocr_line"}}
+
+    result, meta = locator._locate_vector_outline_table(
+        {}, grid, object(), lines, ocr_anchors=anchors
+    )
+
+    assert set(result) == {(0, 1), (0, 2), (0, 3)}
+    assert [result[(0, col)]["bbox"] for col in (1, 2, 3)] == rects
+    assert meta["matched_bands"] == 1
+
+
+def test_vector_anchor_does_not_reuse_one_rectangle_for_two_ocr_anchors() -> None:
+    """漏画内部竖线的大矩形被两个锚点命中时，不能复制给两格伪装成精确坐标。"""
+    union_rect = [0.24, 0.70, 0.63, 0.73]
+    anchors = {
+        (27, 1): {"bbox": [0.24, 0.706, 0.41, 0.731], "method": "ocr_line"},
+        (27, 2): {"bbox": [0.46, 0.706, 0.59, 0.731], "method": "ocr_line"},
+    }
+
+    matched = locator._anchor_vector_rects([union_rect], anchors)
+
+    assert matched == {}
+    # 只有唯一归属的锚点才允许吸附到真实闭合格。
+    single = {(0, 0): anchors[(27, 1)]}
+    assert locator._anchor_vector_rects([union_rect], single) == {(0, 0): union_rect}
+
+
+def test_vector_anchor_without_hits_never_guesses_a_slice(monkeypatch) -> None:
+    rects = [
+        [0.10, 0.10, 0.25, 0.15],
+        [0.25, 0.10, 0.45, 0.15],
+        [0.45, 0.10, 0.70, 0.15],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [_cell(text, col) for col, text in enumerate(["Alpha", "Bravo", "Charlie", "Delta"])]}
+    lines = [
+        _line("Bravo", [0.11, 0.11, 0.20, 0.13]),
+        _line("Charlie", [0.27, 0.11, 0.40, 0.13]),
+        _line("Delta", [0.47, 0.11, 0.65, 0.13]),
+    ]
+    # 锚点中心不属于任何物理闭合格：不能据此挑一个连续切片。
+    anchors = {(0, 2): {"bbox": [0.90, 0.11, 0.95, 0.13], "method": "ocr_line"}}
+
+    result, _ = locator._locate_vector_outline_table({}, grid, object(), lines, ocr_anchors=anchors)
+
+    assert result == {}
+
+
+def test_vector_unused_band_requires_exact_tokens_and_colspan(monkeypatch) -> None:
+    """纵跨格用该行尚未定位的 token 多重集 + colspan 分区唯一恢复。"""
+    rects = [
+        [0.10, 0.10, 0.20, 0.15],
+        [0.20, 0.10, 0.30, 0.15],
+        [0.30, 0.10, 0.50, 0.15],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    monkeypatch.setattr(locator, "_align_vector_rows", lambda rows, bands: ({}, 0))
+    alpha = _cell("Alpha Beta", 0)
+    alpha["colspan"] = 2
+    bravo = _cell("Gamma", 1)
+    grid = {"cells": [alpha, bravo]}
+    lines = [
+        _line("Alpha", [0.11, 0.11, 0.18, 0.13]),
+        _line("Beta", [0.21, 0.11, 0.28, 0.13]),
+        _line("Gamma", [0.31, 0.11, 0.48, 0.13]),
+    ]
+
+    result, _ = locator._locate_vector_outline_table({}, grid, object(), lines)
+
+    assert set(result) == {(0, 0), (0, 1)}
+    assert result[(0, 0)]["bbox"] == [0.10, 0.10, 0.30, 0.15]  # colspan=2：两个真实框的并集
+    assert result[(0, 1)]["bbox"] == rects[2]
+    assert all(hit["confidence"] == 1.0 and hit["method"] == "vector_cell" for hit in result.values())
+
+    # colspan 与闭合格数不吻合时必须放弃整组，不能把 3 个框硬分给 1+1 两格。
+    wrong_grid = {"cells": [_cell("Alpha Beta", 0), bravo]}
+    rejected, _ = locator._locate_vector_outline_table({}, wrong_grid, object(), lines)
+    assert rejected == {}
+
+
+def test_vector_cross_page_ocr_suffix_only_accepts_real_top_lines(monkeypatch, tmp_path) -> None:
+    """矢量长表仅剩表尾在下一页顶部时，用完整真实 OCR 行续接并保留页码。"""
+    class FakeDocument:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, index: int) -> str:
+            return f"page-{index}"
+
+        def close(self) -> None:
+            return None
+
+    class FakeOcr:
+        config = type("Config", (), {"enabled": True})()
+
+        def lines_for_page(self, document, pdf_path, page_idx: int):
+            return lines_by_page[page_idx]
+
+    rows = [
+        ["Alpha", "Bravo"],
+        ["Charlie", "Delta"],
+        ["Echo", "Foxtrot"],
+        ["Golf", "Hotel"],
+    ]
+    node = {
+        "id": "doc:0:1",
+        "block_type": "table",
+        "page_idx": 0,
+        "bbox": [0.05, 0.05, 0.95, 0.94],
+        "table_html": _row_grid_html(rows),
+    }
+    first_page_rects = [
+        [0.10, 0.10, 0.30, 0.15],
+        [0.30, 0.10, 0.60, 0.15],
+        [0.10, 0.20, 0.30, 0.25],
+        [0.30, 0.20, 0.60, 0.25],
+    ]
+    lines_by_page = {
+        0: [
+            _line("Alpha", [0.11, 0.11, 0.15, 0.14]),
+            _line("Bravo", [0.31, 0.11, 0.35, 0.14]),
+            _line("Charlie", [0.11, 0.21, 0.15, 0.24]),
+            _line("Delta", [0.31, 0.21, 0.35, 0.24]),
+        ],
+        1: [
+            _line("Echo", [0.11, 0.05, 0.15, 0.07]),
+            _line("Foxtrot", [0.31, 0.05, 0.35, 0.07]),
+            _line("Golf", [0.11, 0.09, 0.15, 0.11]),
+            _line("Hotel", [0.31, 0.09, 0.35, 0.11]),
+        ],
+    }
+    monkeypatch.setattr(locator.fitz, "open", lambda path: FakeDocument())
+    monkeypatch.setattr(locator, "_page_text_words", lambda page: 0)
+    monkeypatch.setattr(
+        locator,
+        "_vector_rule_rects",
+        lambda page: first_page_rects if page == "page-0" else [],
+    )
+    pdf_path = tmp_path / "fake.pdf"
+    pdf_path.write_bytes(b"fake")
+
+    updated, stats = locator.locate_graph_nodes_table_cells(
+        [node], pdf_path=str(pdf_path), ocr_client=FakeOcr()
+    )
+
+    cells = updated[0]["table_cells"]
+    assert [cell["page_idx"] for cell in cells] == [0, 0, 0, 0, 1, 1, 1, 1]
+    assert [cell["text"] for cell in cells[4:]] == ["Echo", "Foxtrot", "Golf", "Hotel"]
+    assert all(cell.get("bbox") is not None for cell in cells)
+    assert all(cell["position_method"] in {"ocr_line", "ocr_row"} for cell in cells[4:])
+    assert stats["positioned_nonempty_cells"] == 8
+    assert stats["ocr_pages"] == 2
