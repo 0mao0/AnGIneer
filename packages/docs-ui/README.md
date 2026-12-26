@@ -666,7 +666,7 @@ props（均向后兼容，悬浮提示默认开启，关键词强调默认沿用
 
 ## 20. 规范表格单元格高亮（v0.3.6）
 
-`angineer-docs-core >= 0.1.15` 会在规范表节点上输出 `table_cells[].bbox`（相对页面的归一化 `[x0,y0,x1,y1]`）以及节点级的 `table_cells_source`。单元格定位只补充坐标，不替换规范表的 HTML、行列或文字。只有 `table_cells_source` 为 `pdf` / `ocr` 且 `bbox` 合法非退化的格才会生成高亮；`estimated`、`unpositioned`、空框走文字只读展示。
+`angineer-docs-core >= 0.2.0` 会在规范表节点上输出 `table_cells[].bbox`（相对页面的归一化 `[x0,y0,x1,y1]`）以及节点级的 `table_cells_source`。单元格定位只补充坐标，不替换规范表的 HTML、行列或文字。只有 `table_cells_source` 为 `pdf` / `vector` / `ocr` 且 `bbox` 合法非退化的格才会生成高亮；`estimated`、`unpositioned`、空框走文字只读展示。
 
 ### 20.1 使用完整工作区
 

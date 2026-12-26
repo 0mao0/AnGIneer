@@ -130,10 +130,17 @@ export interface DocBlockNode {
     position_method?: 'pdf' | 'ocr' | string | null
     position_confidence?: 'high' | 'medium' | 'low' | string | null
     position_score?: number | null
+    position_status?: 'positioned' | 'unpositioned' | string | null
+    position_status_reason?: string | null
   }> | null
   table_cells_source?: 'estimated' | 'unpositioned' | string | null
   table_cells_confidence?: 'low' | string | null
   table_cells_layout_status?: 'unusable' | string | null
+  table_cells_unpositioned_count?: number | null
+  table_cells_unpositioned_nonempty_count?: number | null
+  table_cells_status_reasons?: string[] | null
+  table_cells_physical_row_limit?: number | null
+  table_cells_visible_logical_count?: number | null
 }
 
 export interface FrontMatterDisplayGroup {

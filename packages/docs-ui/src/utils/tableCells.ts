@@ -1,7 +1,7 @@
 import type { DocBlockNode } from '../types/knowledge'
 
-/** 只有真正从 PDF 表线或 OCR 线盒定位到的规范单元格才参与交互。 */
-export const POSITIONED_TABLE_CELL_SOURCES = new Set(['pdf', 'ocr'])
+/** 只有真正从 PDF 表线、转曲矢量格或 OCR 线盒定位到的规范单元格才参与交互。 */
+export const POSITIONED_TABLE_CELL_SOURCES = new Set(['pdf', 'ocr', 'vector'])
 
 export interface PositionedTableCell {
   index: number
