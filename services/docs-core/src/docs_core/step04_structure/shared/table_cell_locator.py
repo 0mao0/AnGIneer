@@ -41,6 +41,8 @@ logger = logging.getLogger(__name__)
 
 TABLE_CELLS_SOURCE_PDF = "pdf"
 TABLE_CELLS_SOURCE_OCR = "ocr"
+TABLE_CELLS_SOURCE_VECTOR = "vector"
+TABLE_CELLS_LAYOUT_PARTIAL = "partial"
 
 # 只有规范单元格的全部词元都被唯一归属的 OCR 行覆盖，才用这些真实行盒的并集。
 # 覆盖不全时框只圈住半格文字（甚至只是碰巧唯一的短词），宁可留空也不交付
@@ -774,6 +776,296 @@ def _locate_ocr_table(
 
 
 # ---------------------------------------------------------------------------
+# 转曲矢量页：先恢复物理线框，再关联逻辑格
+# ---------------------------------------------------------------------------
+
+
+def _vector_rule_rects(page: Any) -> List[List[float]]:
+    """从 fill-only 矢量轮廓的细长填充条恢复闭合的物理单元格。
+
+    返回的是不含边框线的单元格**内容区域**，单位为页面 point。
+    这是 PDF 绘制的真实规则线所形成的闭合区域，不是按文字长度估算的框。
+    仅接受轴对齐的细长规则条；没有 OpenCV/numpy 时明确降级为空列表。
+    """
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+    except Exception:
+        return []
+    try:
+        page_rect = page.rect
+        width_pt, height_pt = float(page_rect.width), float(page_rect.height)
+        if not (20 <= width_pt <= 10000 and 20 <= height_pt <= 10000):
+            return []
+        scale = 4
+        width = int(round(width_pt * scale))
+        height = int(round(height_pt * scale))
+        mask = np.zeros((height, width), np.uint8)
+        rule_count = 0
+        for drawing in page.get_drawings():
+            rect = drawing.get("rect")
+            if rect is None or not isinstance(rect, (fitz.Rect,)):
+                continue
+            if (rect.height <= 2.2 and rect.width >= 12) or (rect.width <= 2.2 and rect.height >= 7):
+                cv2.rectangle(
+                    mask,
+                    (int(rect.x0 * scale), int(rect.y0 * scale)),
+                    (int(rect.x1 * scale), int(rect.y1 * scale)),
+                    255,
+                    -1,
+                )
+                rule_count += 1
+        if rule_count < 8:
+            return []
+        count, _, stats, _ = cv2.connectedComponentsWithStats((mask == 0).astype(np.uint8), 4)
+        candidates: List[List[int]] = []
+        for index in range(1, count):
+            x, y, w, h, area = map(int, stats[index])
+            if (
+                area < 5000
+                or x <= 0
+                or y <= 0
+                or x + w >= width
+                or y + h >= height
+                or w < 80
+                or h < 30
+            ):
+                continue
+            candidates.append([x, y, w, h])
+        # 同一条线宽会产生包住真实单元格的“回”字形窄缝区域，剔除包含更小区域的容器。
+        result: List[List[float]] = []
+        for x, y, w, h in candidates:
+            if any(
+                bx >= x and by >= y and bx + bw <= x + w and by + bh <= y + h and bw < w and bh < h
+                for bx, by, bw, bh in candidates
+                if (bx, by, bw, bh) != (x, y, w, h)
+            ):
+                continue
+            result.append([
+                x / scale / width_pt,
+                y / scale / height_pt,
+                (x + w) / scale / width_pt,
+                (y + h) / scale / height_pt,
+            ])
+        return result
+    except Exception as exc:
+        logger.debug("矢量表格线恢复失败: %s", exc)
+        return []
+
+
+def _vector_row_bands(
+    rects: Sequence[Sequence[float]],
+    lines: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """把真实闭合格的矩形按同一水平基线归成物理行，并汇集落在这行的 OCR。
+
+    一个物理行里既有 MinerU 拆成一格的整行（左上角 metadata 的标签和值），
+    也有四列 Critical Dates 或五列的模板表。这里只恢复"物理行"这层结构，
+    不把 OCR 横跨多个闭合格的行盒猜着切开。
+    """
+    ordered = sorted(
+        (list(rect) for rect in rects if _is_box(rect)),
+        key=lambda rect: (float(rect[1]), float(rect[0])),
+    )
+    bands: List[Dict[str, Any]] = []
+    for rect in ordered:
+        centre = (float(rect[1]) + float(rect[3])) / 2
+        height = float(rect[3]) - float(rect[1])
+        band = next(
+            (
+                item for item in bands
+                if abs(centre - item["centre"]) <= max(0.003, min(height, item["height"]) * 0.25)
+            ),
+            None,
+        )
+        if band is None:
+            bands.append({
+                "boxes": [rect],
+                "y0": float(rect[1]),
+                "y1": float(rect[3]),
+                "centre": centre,
+                "height": height,
+            })
+            continue
+        band["boxes"].append(rect)
+        band["y0"] = min(band["y0"], float(rect[1]))
+        band["y1"] = max(band["y1"], float(rect[3]))
+        band["centre"] = (band["y0"] + band["y1"]) / 2
+        band["height"] = band["y1"] - band["y0"]
+
+    for band in bands:
+        boxes = sorted(band["boxes"], key=lambda rect: (float(rect[0]), float(rect[1])))
+        band["boxes"] = boxes
+        x0, x1 = min(float(box[0]) for box in boxes), max(float(box[2]) for box in boxes)
+        pad = max(0.0015, min(0.0035, (band["y1"] - band["y0"]) * 0.22))
+        belongs: List[Tuple[float, float, int, str]] = []
+        for line_index, line in enumerate(lines):
+            box = line.get("box") or line.get("bbox")
+            if not _is_box(box):
+                continue
+            centre_x, centre_y = (float(box[0]) + float(box[2])) / 2, (float(box[1]) + float(box[3])) / 2
+            if not (x0 - 0.002 <= centre_x <= x1 + 0.002):
+                continue
+            if not (band["y0"] - pad <= centre_y <= band["y1"] + pad):
+                continue
+            belongs.append((float(box[1]), float(box[0]), line_index, str(line.get("text") or "")))
+        belongs.sort()
+        band["lines"] = [lines[item[2]] for item in belongs]
+        band["tokens"] = [
+            token for line in band["lines"] for token in _tokens(line.get("text"))
+        ]
+    return bands
+
+
+def _align_vector_rows(
+    canonical_rows: Sequence[Dict[str, Any]],
+    bands: Sequence[Dict[str, Any]],
+    *,
+    threshold: float = 0.55,
+    gap_canonical: float = 0.02,
+    gap_band: float = 0.05,
+) -> Tuple[Dict[int, Tuple[int, float]], int]:
+    """按阅读顺序把规范行单调对齐到物理行，返回 {规范行: (物理行, 分数)}。
+
+    关键约束：
+
+    - 一个物理行最多绑定一个规范行，一个规范行最多绑定一个物理行；
+    - 两边允许跳过行：规范表的空分隔、无边框标题、跨页重复内容没有物理行；
+      OCR 也可能漏掉物理线上的文字，不能反过来迫使邻行错位；
+    - 行内采用全行 token 证据，避免重复日期/表头去抢占"最像的某一格"；
+    - 末尾的规范重复行不收费，否则 DP 会偏向较晚的那份重复副本。
+    """
+    row_count, band_count = len(canonical_rows), len(bands)
+    negative = -1e9
+    dp = [[negative] * (band_count + 1) for _ in range(row_count + 1)]
+    back: List[List[Any]] = [[None] * (band_count + 1) for _ in range(row_count + 1)]
+    dp[0][0] = 0.0
+    for row_index in range(row_count + 1):
+        for band_index in range(band_count + 1):
+            value = dp[row_index][band_index]
+            if value <= negative / 2:
+                continue
+            if row_index < row_count and value - gap_canonical > dp[row_index + 1][band_index]:
+                dp[row_index + 1][band_index] = value - gap_canonical
+                back[row_index + 1][band_index] = ("skip_row", row_index, band_index)
+            if band_index < band_count and value - gap_band > dp[row_index][band_index + 1]:
+                dp[row_index][band_index + 1] = value - gap_band
+                back[row_index][band_index + 1] = ("skip_band", row_index, band_index)
+            if row_index >= row_count or band_index >= band_count:
+                continue
+            row_tokens = canonical_rows[row_index]["tokens"]
+            band_tokens = bands[band_index]["tokens"]
+            if not row_tokens or not band_tokens:
+                continue
+            score = _similarity(row_tokens, band_tokens)
+            if score >= threshold and value + score > dp[row_index + 1][band_index + 1]:
+                dp[row_index + 1][band_index + 1] = value + score
+                back[row_index + 1][band_index + 1] = ("match", row_index, band_index, score)
+
+    # 半全局路径：物理行都处理完后，规范表剩余的是本页之外的重复/串页行，
+    # 不能因为少付了尾部跳过成本而反过来选中后面的重复副本。
+    end_row = max(range(row_count + 1), key=lambda index: dp[index][band_count])
+    matches: Dict[int, Tuple[int, float]] = {}
+    row_index, band_index = end_row, band_count
+    while row_index or band_index:
+        step = back[row_index][band_index]
+        if step is None:
+            break
+        kind, previous_row, previous_band = step[:3]
+        if kind == "match":
+            matches[previous_row] = (previous_band, float(step[3]))
+        row_index, band_index = previous_row, previous_band
+    return matches, end_row
+
+
+def _locate_vector_outline_table(
+    node: Dict[str, Any],
+    grid: Dict[str, Any],
+    page: Any,
+    lines: Sequence[Dict[str, Any]],
+) -> Tuple[Dict[Tuple[int, int], Dict[str, Any]], Dict[str, Any]]:
+    """用真实矢量闭合线框定位规范格。
+
+    不再按“最相似文本”全页贪心配对，而是先把物理闭合格按行分组，再用
+    整行文本证据做保持阅读顺序的单调对齐。绑定到物理行之后：
+
+    - 规范一非空格对应物理一整行（MinerU 合并了标签/值或跨列）时，返回该行
+      所有真实闭合矩形的并集；
+    - 规范非空格数与物理闭合格数相等时，按左右顺序一一绑定；
+    - 其他形状不绑定，宁缺勿错。
+
+    OCR 只负责证明“这条规范行对应这条物理行”，不从 OCR 行盒裁剪出假格。
+    """
+    rects = _vector_rule_rects(page)
+    node_box = node.get("bbox") if isinstance(node, dict) else None
+    if _is_box(node_box):
+        # 同页可能有多张表；只允许把格子落在这张规范表的页面区域内。
+        rects = [
+            rect for rect in rects
+            if float(node_box[0]) - 0.003 <= (float(rect[0]) + float(rect[2])) / 2 <= float(node_box[2]) + 0.003
+            and float(node_box[1]) - 0.003 <= (float(rect[1]) + float(rect[3])) / 2 <= float(node_box[3]) + 0.003
+        ]
+    bands = _vector_row_bands(rects, lines)
+    physical_count = sum(len(band["boxes"]) for band in bands)
+    located: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    if not bands:
+        return located, {
+            "physical_cells": 0,
+            "logical_row_limit": 0,
+            "matched_cells": 0,
+            "physical_bands": 0,
+            "matched_bands": 0,
+            "reason": "no-closed-vector-cell",
+        }
+
+    cells_by_row: Dict[int, List[Dict[str, Any]]] = {}
+    for cell in grid.get("cells") or []:
+        cells_by_row.setdefault(int(cell["row"]), []).append(cell)
+    canonical_rows = [
+        {
+            "row": row,
+            "cells": sorted(cells_by_row[row], key=lambda cell: int(cell["col"])),
+            "tokens": [
+                token
+                for cell in sorted(cells_by_row[row], key=lambda cell: int(cell["col"]))
+                if str(cell.get("text") or "").strip()
+                for token in _tokens(cell.get("text"))
+            ],
+        }
+        for row in sorted(cells_by_row)
+    ]
+    matches, row_limit = _align_vector_rows(canonical_rows, bands)
+    matched_bands = 0
+    for row_index, (band_index, row_score) in matches.items():
+        band = bands[band_index]
+        cells = [cell for cell in canonical_rows[row_index]["cells"] if str(cell.get("text") or "").strip()]
+        boxes = band["boxes"]
+        mapped: List[Tuple[Dict[str, Any], Sequence[float]]] = []
+        if len(cells) == 1:
+            mapped.append((cells[0], _union(boxes)))
+        elif len(cells) == len(boxes):
+            mapped.extend(zip(cells, boxes))
+        else:
+            # 物理行对了，但逻辑格切分和真实闭合格不能一一解释；不冒猜。
+            continue
+        matched_bands += 1
+        for cell, box in mapped:
+            located[(int(cell["row"]), int(cell["col"]))] = {
+                "bbox": [round(float(value), 6) for value in box],
+                "score": round(row_score, 3),
+                "confidence": round(row_score, 3),
+                "method": "vector_cell",
+            }
+    return located, {
+        "physical_cells": physical_count,
+        "logical_row_limit": row_limit,
+        "matched_cells": len(located),
+        "physical_bands": len(bands),
+        "matched_bands": matched_bands,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 管线入口
 # ---------------------------------------------------------------------------
 
@@ -810,6 +1102,7 @@ def locate_graph_nodes_table_cells(
         "positioned_nonempty_cells": 0,
         "pdf_tables": 0,
         "ocr_tables": 0,
+        "vector_tables": 0,
         "ocr_pages": 0,
         "ocr_error": None,
     }
@@ -848,6 +1141,7 @@ def locate_graph_nodes_table_cells(
                 page_text_cache[page_index] = _page_text_words(document[page_index]) > 5
             page = document[page_index]
             located: Dict[Tuple[int, int], Dict[str, Any]] = {}
+            _vector_meta: Dict[str, Any] = {}
             source = TABLE_CELLS_SOURCE_UNPOSITIONED
             if page_text_cache[page_index]:
                 located = _locate_digital_table(page, node, grid)
@@ -868,8 +1162,22 @@ def locate_graph_nodes_table_cells(
                             and _is_box(peer.get("bbox"))
                         ]
                     lines = _ocr_lines_for_node(all_lines, page_tables[page_index], node)
-                    located = _locate_ocr_table(node, grid, lines)
-                    if located:
+                    # 转曲页没有文本层，find_tables() 也找不到由填充条组成的规则线。
+                    # 先恢复真实闭合矢量格，再沿用 OCR 行做严格文字证据匹配。
+                    vector_located, _vector_meta = _locate_vector_outline_table(node, grid, page, lines)
+                    ocr_located = _locate_ocr_table(node, grid, lines)
+                    # 矢量闭合格优先（框来自表格线）；没有闭合格证据的规范格仍可
+                    # 沿用原有严格行盒路径，二者均为一对一，不互相覆盖。
+                    located = dict(ocr_located)
+                    located.update(vector_located)
+                    row_limit = int(_vector_meta.get("logical_row_limit") or 0)
+                    if row_limit:
+                        # 只接受真实闭合格容量能容纳的规范行前缀；超出部分是
+                        # MinerU 串页/重复产出的逻辑副本，不属于本页物理证据。
+                        located = {key: value for key, value in located.items() if key[0] < row_limit}
+                    if vector_located:
+                        source = TABLE_CELLS_SOURCE_VECTOR
+                    elif ocr_located:
                         source = TABLE_CELLS_SOURCE_OCR
                 except Exception as exc:
                     stats["ocr_error"] = str(exc)
@@ -890,10 +1198,24 @@ def locate_graph_nodes_table_cells(
                 hit = located.get((row, col))
                 if hit is not None:
                     cell["bbox"] = hit["bbox"]
+                    cell["position_status"] = "positioned"
+                    cell["position_status_reason"] = None
                     cell["position_method"] = hit.get("method")
                     if "confidence" in hit:
                         cell["position_confidence"] = hit["confidence"]
                     cell["position_score"] = hit.get("score")
+                else:
+                    cell["position_status"] = "unpositioned"
+                    if not text.strip():
+                        cell["position_status_reason"] = "empty-canonical-cell-no-physical-evidence"
+                    elif source == TABLE_CELLS_SOURCE_VECTOR:
+                        cell["position_status_reason"] = "vector-cells-recovered-but-logical-cell-not-uniquely-matched"
+                    elif source == TABLE_CELLS_SOURCE_OCR:
+                        cell["position_status_reason"] = "ocr-line-not-uniquely-contained-in-this-cell"
+                    elif page_text_cache.get(page_index):
+                        cell["position_status_reason"] = "no-matching-physical-pdf-cell"
+                    else:
+                        cell["position_status_reason"] = "no-reliable-physical-geometry-for-page"
                 output_cells.append(cell)
             if not output_cells:
                 stats["skipped"] += 1
@@ -905,7 +1227,9 @@ def locate_graph_nodes_table_cells(
             if positioned:
                 stats["enriched"] += 1
                 stats["positioned_tables"] += 1
-                if source == TABLE_CELLS_SOURCE_OCR:
+                if source == TABLE_CELLS_SOURCE_VECTOR:
+                    stats["vector_tables"] += 1
+                elif source == TABLE_CELLS_SOURCE_OCR:
                     stats["ocr_tables"] += 1
                 elif source == TABLE_CELLS_SOURCE_PDF:
                     stats["pdf_tables"] += 1
@@ -919,6 +1243,26 @@ def locate_graph_nodes_table_cells(
             stats["positioned_nonempty_cells"] += sum(
                 1 for cell in output_cells if str(cell.get("text") or "").strip() and _is_box(cell.get("bbox"))
             )
+            if 0 < positioned < len(output_cells):
+                node["table_cells_layout_status"] = TABLE_CELLS_LAYOUT_PARTIAL
+            if positioned < len(output_cells):
+                node["table_cells_unpositioned_count"] = len(output_cells) - positioned
+                node["table_cells_unpositioned_nonempty_count"] = sum(
+                    1
+                    for cell in output_cells
+                    if str(cell.get("text") or "").strip() and not _is_box(cell.get("bbox"))
+                )
+                node["table_cells_status_reasons"] = sorted({
+                    str(cell["position_status_reason"])
+                    for cell in output_cells
+                    if cell.get("position_status_reason")
+                })
+            _row_limit = int(_vector_meta.get("logical_row_limit") or 0)
+            if _row_limit:
+                node["table_cells_physical_row_limit"] = _row_limit
+                node["table_cells_visible_logical_count"] = sum(
+                    1 for cell in output_cells if int(cell["row"]) < _row_limit
+                )
     finally:
         document.close()
     return updated, stats
@@ -929,6 +1273,7 @@ __all__ = [
     "TableCellOcrConfig",
     "TABLE_CELLS_SOURCE_OCR",
     "TABLE_CELLS_SOURCE_PDF",
+    "TABLE_CELLS_SOURCE_VECTOR",
     "locate_graph_nodes_table_cells",
     "normalize_ocr_lines",
 ]

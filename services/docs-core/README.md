@@ -94,9 +94,11 @@ orch.retry_parse_task(doc_id)            # 失败重跑
 
 - 有文本层的 PDF 表：用 PyMuPDF 读取真实物理单元格框，把规范格按证据文字映射到物理格；不按字符比例估框。
 - 无文本层的矢量/图片表：默认不启用额外 OCR。显式设置 `DOCS_TABLE_OCR_ENABLED=1` 与 `DOCS_TABLE_OCR_URL`（默认 `http://127.0.0.1:8302`，本地 PaddleOCR `/layout-parsing` 兼容服务）后，仅使用属于该格且无歧义的 OCR 行框/行证据。
-- 节点级 `table_cells_source` 标记坐标来源：`pdf`（PyMuPDF）或 `ocr`（PaddleOCR）；其余格 `bbox` 为 `null`，文字照常保留，不参与前端点击高亮。历史解析产物需重新解析（或重跑结构阶段）才会得到新坐标。
+- 转曲矢量页：先从填充型矢量规则线恢复闭合的物理单元格区域，再按**整行 OCR 证据**做保持阅读顺序的单调对齐，将物理行绑定到规范行（`position_method=vector_cell`）；整格只由一个逻辑格表达时取真实闭合格的并集，多个逻辑格与真实闭合格数相同才按左右一一绑定，形状不一致时不猜。无法由闭合格确认的格仍可继续尝试严格 OCR 行盒。
+- 节点级 `table_cells_source` 标记坐标来源：`pdf`（PyMuPDF）、`vector`（矢量闭合格）或 `ocr`（PaddleOCR）；部分定位时 `table_cells_layout_status=partial`。每个 `table_cells` 条目都有 `position_status`（`positioned`/`unpositioned`）和 `position_status_reason`；未定位格 `bbox=null`，文字照常保留，不参与前端点击高亮。历史解析产物需重新解析（或重跑结构阶段）才会得到新坐标。
+- 当 MinerU 把同一物理页串成多组重复逻辑行时，单调行对齐会把物理行优先配到最先出现的规范行，节点用 `table_cells_physical_row_limit` 与 `table_cells_visible_logical_count` 标出对齐前缀；超出该前缀的重复逻辑行不会拿到本页坐标。
 
-每格的 `bbox` 为页面归一化 `[x0, y0, x1, y1]`，坐标为 `null` 时不可用于设计稿/版式还原。前端消费方式见 `@angineer/docs-ui@0.3.6` 的 README：完整工作区自动接入，底层 `PDF_Viewer` 可用 `buildNodeTableCellHighlights` 等公开 helper 自行组装高亮；跨原件/译文的语义对齐需宿主自行映射。
+每格的 `bbox` 为页面归一化 `[x0, y0, x1, y1]`，坐标为 `null` 时不可用于设计稿/版式还原。`pdf` 框对应 PyMuPDF 的物理单元格（含边界语义）；`vector_cell` 框对应规则线闭合后的单元格**内部内容区域**（不含线宽），由渲染缩放/旋转后的页面坐标归一化，页面外或退化框永不返回。矢量恢复当前只接受可闭合的填充型规则线；无框线表、复杂跨页串行或未能唯一对应的格会显式保持未定位，不伪造框。前端消费方式见 `@angineer/docs-ui@0.3.8` 的 README：完整工作区自动接入，底层 `PDF_Viewer` 可用 `buildNodeTableCellHighlights` 等公开 helper 自行组装高亮；跨原件/译文的语义对齐需宿主自行映射。
 
 ## 独立宿主壳（retrieval-api · `[server]` extra）
 

@@ -291,3 +291,169 @@ def test_ocr_severely_overlapping_line_boxes_are_not_positioned() -> None:
     result = locator._distribute_ocr_lines(cells, lines, {}, {})
 
     assert result == {}
+
+
+def test_vector_outline_binds_a_fully_matched_physical_row(monkeypatch) -> None:
+    # OCR 多识别了一个词不能把整行打散：整行 token 相似度足够，且两个规范格
+    # 与两个真实闭合格的左右形状一致，按阅读顺序绑定，绝不从 OCR 行盒裁格。
+    rects = [
+        [0.10, 0.10, 0.30, 0.16],
+        [0.30, 0.10, 0.55, 0.16],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [
+        _cell("Corrigendum Title", 0, 0),
+        _cell("Corrigendum Description", 1, 0),
+    ]}
+    lines = [
+        _line("Corrigendum Title", [0.11, 0.12, 0.28, 0.14]),
+        _line("Corrigendum Description extra", [0.31, 0.12, 0.54, 0.14]),
+    ]
+    result, meta = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert meta == {
+        "physical_cells": 2,
+        "logical_row_limit": 1,
+        "matched_cells": 2,
+        "physical_bands": 1,
+        "matched_bands": 1,
+    }
+    assert set(result) == {(0, 0), (0, 1)}
+    assert result[(0, 0)]["method"] == "vector_cell"
+    assert result[(0, 0)]["bbox"] == rects[0]
+    assert result[(0, 1)]["bbox"] == rects[1]
+    assert abs(result[(0, 0)]["confidence"] - 8 / 9) < 0.001
+
+
+def test_vector_outline_cell_boxes_are_normalized_and_non_degenerate(monkeypatch) -> None:
+    rects = [[0.1, 0.2, 0.4, 0.23], [0.4, 0.2, 0.8, 0.23]]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [_cell("A", 0, 0), _cell("B", 1, 0)]}
+    lines = [
+        _line("A", [0.11, 0.205, 0.12, 0.22]),
+        _line("B", [0.41, 0.205, 0.42, 0.22]),
+    ]
+    result, _ = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert set(result) == {(0, 0), (0, 1)}
+    for hit in result.values():
+        box = hit["bbox"]
+        assert all(isinstance(v, float) and v == v and abs(v) != float("inf") for v in box)
+        assert 0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1
+
+
+def test_vector_duplicate_labels_pair_in_reading_order(monkeypatch) -> None:
+    # 转曲页会反复出现相同表头。两个物理行按阅读顺序分别绑定两个规范行。
+    rects = [
+        [0.10, 0.10, 0.30, 0.14],
+        [0.10, 0.30, 0.30, 0.34],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [_cell("NA", 0, 0), _cell("NA", 0, 1)]}
+    lines = [
+        _line("NA", [0.11, 0.31, 0.13, 0.33]),
+        _line("NA", [0.11, 0.11, 0.13, 0.13]),
+    ]
+    result, meta = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert meta == {
+        "physical_cells": 2,
+        "logical_row_limit": 2,
+        "matched_cells": 2,
+        "physical_bands": 2,
+        "matched_bands": 2,
+    }
+    assert result[(0, 0)]["bbox"] == rects[0]
+    assert result[(1, 0)]["bbox"] == rects[1]
+
+
+def test_vector_row_alignment_keeps_fused_ocr_date_in_its_own_row(monkeypatch) -> None:
+    """真实转曲页曾把上行日期配到后面同一日期：整行上下文必须压过全局文本贪心。"""
+    rects = [
+        [0.10, 0.10, 0.30, 0.13],
+        [0.30, 0.10, 0.55, 0.13],
+        [0.10, 0.20, 0.30, 0.23],
+        [0.30, 0.20, 0.55, 0.23],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [
+        _cell("Publish Date", 0, 0),
+        _cell("01-Apr-2026 04:00 PM", 1, 0),
+        _cell("Publish Date", 0, 1),
+        _cell("01-Apr-2026 04:00 PM", 1, 1),
+    ]}
+    lines = [
+        _line("Publish Date", [0.11, 0.11, 0.20, 0.12]),
+        # OCR 把日期中的数字粘在一起（token 与规范文本不完全相等），但整行相似度仍够。
+        _line("01-Apr-202604:00PM", [0.31, 0.11, 0.45, 0.12]),
+        _line("Publish Date", [0.11, 0.21, 0.20, 0.22]),
+        _line("01-Apr-2026 04:00 PM", [0.31, 0.21, 0.45, 0.22]),
+    ]
+    result, meta = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert meta["matched_cells"] == 4
+    assert meta["matched_bands"] == 2
+    assert result[(0, 1)]["bbox"] == rects[1]
+    assert result[(1, 1)]["bbox"] == rects[3]
+    # 两格日期文本相同，但分别来自各自的物理行；不允许把两行都绑到较晚或同一个框。
+    assert result[(0, 1)]["bbox"] != result[(1, 1)]["bbox"]
+    assert result[(0, 1)]["score"] < result[(1, 1)]["score"]
+
+
+def test_vector_singleton_logical_row_is_union_of_its_real_rectangles(monkeypatch) -> None:
+    """MinerU 把 label/value 合成一个 colspan 格时，框是两真实格的并集而非字数猜框。"""
+    rects = [
+        [0.10, 0.10, 0.40, 0.14],
+        [0.40, 0.10, 0.90, 0.14],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [_cell("Tender ID : 2026_MoS_904219_1", 0, 0)]}
+    lines = [
+        _line("Tender ID :", [0.11, 0.11, 0.20, 0.13]),
+        _line("2026_MoS_904219_1", [0.41, 0.11, 0.55, 0.13]),
+    ]
+    result, meta = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert meta["matched_cells"] == 1
+    assert result[(0, 0)]["method"] == "vector_cell"
+    assert result[(0, 0)]["bbox"] == [0.10, 0.10, 0.90, 0.14]
+
+
+def test_vector_unmatched_row_shape_stays_unpositioned(monkeypatch) -> None:
+    """行文本像但逻辑格数和真实闭合格数无法一一解释时，不能猜哪三个框分给两格。"""
+    rects = [
+        [0.10, 0.10, 0.20, 0.14],
+        [0.20, 0.10, 0.30, 0.14],
+        [0.30, 0.10, 0.40, 0.14],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [_cell("Alpha", 0, 0), _cell("Beta", 1, 0)]}
+    lines = [
+        _line("Alpha", [0.11, 0.11, 0.18, 0.13]),
+        _line("Beta", [0.21, 0.11, 0.28, 0.13]),
+        _line("Gamma", [0.31, 0.11, 0.38, 0.13]),
+    ]
+    result, meta = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert result == {}
+    assert meta["matched_cells"] == 0
+    assert meta["matched_bands"] == 0
+
+
+def test_vector_semiglobal_alignment_prefers_earlier_physical_copy(monkeypatch) -> None:
+    """规范表尾附加了一份整页重复副本；物理页上的行应绑首次出现的早行。"""
+    rects = [
+        [0.10, 0.10, 0.90, 0.14],
+        [0.10, 0.20, 0.90, 0.24],
+    ]
+    monkeypatch.setattr(locator, "_vector_rule_rects", lambda page: rects)
+    grid = {"cells": [
+        _cell("Alpha", 0, 0),
+        _cell("Beta", 0, 1),
+        _cell("Alpha", 0, 2),
+        _cell("Beta", 0, 3),
+    ]}
+    lines = [
+        _line("Alpha", [0.11, 0.11, 0.30, 0.13]),
+        _line("Beta", [0.11, 0.21, 0.30, 0.23]),
+    ]
+    result, meta = locator._locate_vector_outline_table({}, grid, object(), lines)
+    assert set(result) == {(0, 0), (1, 0)}
+    assert meta["logical_row_limit"] == 2
+    # 后面的规范重复行不属于本页，不能反过来抢占更早的行。
+    assert result[(0, 0)]["bbox"] == rects[0]
+    assert result[(1, 0)]["bbox"] == rects[1]
