@@ -600,6 +600,15 @@ def build_structured_index_for_doc(
     title_review_stats: Dict[str, Any] = {"total_titles": 0, "llm_status": "disabled", "updated": 0}
     formula_stats: Dict[str, Any] = {"total_formulas": 0, "enriched": 0, "llm_status": "disabled"}
     table_stats: Dict[str, Any] = {"total_tables": 0, "enriched": 0, "skipped": 0}
+    table_normalization_stats: Dict[str, Any] = {
+        "version": "1.0.0",
+        "tables_scanned": 0,
+        "normalized_nodes": 0,
+        "trimmed_rows": 0,
+        "trimmed_cells": 0,
+        "trimmed_nonempty_cells": 0,
+        "continuations": [],
+    }
     # 与其它 stats 一样先兜底：节点为空时下面的 if 不执行，缺这行会在组装 stats 时
     # UnboundLocalError（空文档本该拿到一份空 stats，而不是崩在收尾处）。
     table_cells_stats: Dict[str, Any] = {"total_tables": 0, "enriched": 0, "skipped": 0}
@@ -638,6 +647,20 @@ def build_structured_index_for_doc(
         )
         result.nodes, table_stats = enrich_graph_nodes_table_semantics(result.nodes)
         _emit_step(on_step, "表格语义 enrich", "done", f"{table_stats['enriched']} tables")
+        from docs_core.step04_structure.shared.table_normalization import (
+            normalize_graph_nodes_table_continuations,
+        )
+        # MinerU 会把后续整表重复塞进前一页的 table_html。先在规范输入层裁掉
+        # 已由相邻续表节点完整承载的后缀，再定位，避免同一物理格被两个节点占用。
+        result.nodes, table_normalization_stats = normalize_graph_nodes_table_continuations(
+            result.nodes
+        )
+        _emit_step(
+            on_step,
+            "表格续表去重",
+            "done",
+            f"{table_normalization_stats['normalized_nodes']} tables",
+        )
         from docs_core.step04_structure.shared.table_cell_locator import (
             locate_graph_nodes_table_cells,
         )
@@ -664,6 +687,7 @@ def build_structured_index_for_doc(
         "title_level_review": title_review_stats,
         "formula_semantics": formula_stats,
         "table_semantics": table_stats,
+        "table_continuation_normalization": table_normalization_stats,
         "table_cells": table_cells_stats,
     }
     # 让落盘的 meta.stats 携带管线级 stats（含 popo/标题复核/公式语义）+ 引擎计数
